@@ -2,7 +2,7 @@
   "mcpServers": {
     "claude-cad": {
       "command": "uv",
-      "args": ["run", "claude-cad-server"]
+      "args": ["run", "--extra", "fea", "claude-cad-server"]
     }
   }
 }

@@ -30,6 +30,7 @@ class BridgeCallError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(f"{code}: {message}")
         self.code = code
+        self.message = message
 
 
 _NOT_RUNNING = (
