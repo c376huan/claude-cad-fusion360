@@ -1,0 +1,64 @@
+"""The colour system (design section 6).
+
+The user's own notes are one neutral colour. Colours belong to Claude's
+interpretation, so the TPM can see at a glance how a note was read. Every
+colour has an icon and a text label so it never relies on colour alone.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+NEUTRAL = {"rgb": [0, 165, 165], "icon": "🗒", "label": "Note"}
+
+# Parse types, in the order used when one piece of geometry has several.
+KINDS: Dict[str, Dict[str, Any]] = {
+    "lock": {"rgb": [220, 38, 38], "icon": "⛔", "label": "Locked / keepout"},
+    "change": {"rgb": [234, 120, 20], "icon": "✏️", "label": "Change request"},
+    "question": {"rgb": [234, 190, 8], "icon": "❓", "label": "Question"},
+    "interface": {"rgb": [22, 163, 74], "icon": "🔗", "label": "Interface"},
+    "fit": {"rgb": [130, 130, 130], "icon": "📏", "label": "Fit / tolerance"},
+    "label": {"rgb": [37, 99, 235], "icon": "🏷", "label": "Label / identity"},
+    "intent": {"rgb": [147, 51, 234], "icon": "💡", "label": "Intent / rationale"},
+}
+PRIORITY: List[str] = list(KINDS)
+
+REVIEW: Dict[str, Dict[str, Any]] = {
+    "violation": {"rgb": [220, 38, 38], "icon": "⛔", "label": "Lock violation"},
+    "wrong": {"rgb": [220, 38, 38], "icon": "🔴", "label": "Wrong"},
+    "needs_change": {"rgb": [234, 120, 20], "icon": "🟠", "label": "Needs change"},
+    "question": {"rgb": [234, 190, 8], "icon": "🟡", "label": "Question"},
+    "approved": {"rgb": [22, 163, 74], "icon": "🟢", "label": "Approved"},
+}
+
+# Solid = confirmed by the TPM, lighter = suggested by Claude, faded = resolved.
+OPACITY = {"confirmed": 0.6, "suggested": 0.28, "resolved": 0.1, "open": 0.6}
+
+
+def palette(overrides: Dict[str, List[int]] | None = None) -> Dict[str, Any]:
+    """The colour table, with the user's configured colours applied."""
+    kinds = {k: dict(v) for k, v in KINDS.items()}
+    neutral = dict(NEUTRAL)
+    for key, rgb in (overrides or {}).items():
+        if not (isinstance(rgb, list) and len(rgb) == 3):
+            continue
+        if key == "note":
+            neutral["rgb"] = rgb
+        elif key in kinds:
+            kinds[key]["rgb"] = rgb
+    return {"note": neutral, "kinds": kinds, "review": REVIEW, "opacity": OPACITY}
+
+
+def describe_parses(parses: List[Dict[str, Any]]) -> str:
+    """One line such as: Read as: 🏷 servo pocket · 🔗 MG996R · 📏 slip fit."""
+    parts = []
+    for parse in sorted(parses, key=lambda p: PRIORITY.index(p["type"]) if p.get("type") in PRIORITY else 99):
+        if parse.get("status") == "rejected":
+            continue
+        kind = KINDS.get(parse.get("type", ""), {"icon": "•"})
+        text = parse.get("text") or kind.get("label", "")
+        extra = [str(parse[k]) for k in ("accessory", "fit_class") if parse.get(k)]
+        if extra:
+            text += " (" + ", ".join(extra) + ")"
+        parts.append(f"{kind['icon']} {text}")
+    return "Read as: " + " · ".join(parts) if parts else ""
