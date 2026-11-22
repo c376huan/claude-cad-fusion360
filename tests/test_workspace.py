@@ -1,0 +1,430 @@
+"""The workflow rules, run against the in-memory adapter."""
+
+from __future__ import annotations
+
+import pytest
+
+from claude_cad_core import colors, profiles, regions
+from claude_cad_core.accessories import AccessoryError, AccessoryLibrary, effective
+from claude_cad_core.adapters.memory import MemoryAdapter, box_body
+from claude_cad_core.geometry import diff_bodies, fingerprint_diff, thin_walls
+from claude_cad_core.workspace import Workspace, WorkspaceError
+
+
+def make(tmp_path, bodies=None):
+    adapter = MemoryAdapter(bodies if bodies is not None else [box_body("b1", "Bracket", [0, 0, 0, 40, 20, 10])])
+    return Workspace(adapter, state_root=tmp_path), adapter
+
+
+def refuse(code):
+    return pytest.raises(WorkspaceError, check=lambda e: e.code == code)
+
+
+# ---------------------------------------------------------------- annotations
+
+def test_note_is_neutral_until_interpreted(tmp_path):
+    ws, adapter = make(tmp_path)
+    note = ws.add_annotation(["b1/f2+"], "servo sits here, slip fit, don't touch the top", "tpm")
+    assert adapter.overlay[0]["rgb"] == colors.NEUTRAL["rgb"]
+
+    out = ws.save_interpretation(note["id"], [
+        {"type": "label", "text": "servo pocket"},
+        {"type": "interface", "text": "MG996R", "accessory": "mg996r-servo", "fit_class": "slip"},
+        {"type": "lock", "text": "top face"},
+    ], "claude")
+    assert out["read_as"].startswith("Read as: ⛔ top face")
+    assert all(p["status"] == "suggested" for p in out["parses"])
+    # lock outranks the other readings for colour, and is shown lighter while unconfirmed
+    note_item = next(i for i in adapter.overlay if i["record_id"] == note["id"])
+    assert note_item["rgb"] == colors.KINDS["lock"]["rgb"]
+    assert note_item["opacity"] == colors.OPACITY["suggested"]
+    # a lock reading creates an enforced lock straight away
+    assert [l["status"] for l in ws.state()["locks"]] == ["suggested"]
+    assert "refresh" in adapter.panel_events
+
+
+def test_claude_cannot_confirm_reject_or_delete(tmp_path):
+    ws, _ = make(tmp_path)
+    note = ws.add_annotation(["b1"], "make this thicker", "tpm")
+    parse = ws.save_interpretation(note["id"], [{"type": "change", "text": "thicken"}], "claude")["parses"][0]
+    for call in (lambda: ws.confirm(parse["id"], "claude"), lambda: ws.reject(parse["id"], "claude"),
+                 lambda: ws.delete(note["id"], "claude"), lambda: ws.correct(parse["id"], {"type": "intent"}, "claude")):
+        with refuse("tpm_only"):
+            call()
+    assert ws.confirm(parse["id"], "tpm")["status"] == "confirmed"
+    assert [t["text"] for t in ws.state()["tasks"]] == ["thicken"]
+    ws.resolve(parse["id"], "now 3 mm", "claude")
+    assert ws.state()["tasks"] == []
+
+
+def test_reinterpreting_replaces_suggestions_and_tpm_can_correct(tmp_path):
+    ws, _ = make(tmp_path)
+    note = ws.add_annotation(["b1"], "why is this here?", "tpm")
+    ws.save_interpretation(note["id"], [{"type": "change", "text": "remove"}], "claude")
+    parse = ws.save_interpretation(note["id"], [{"type": "intent", "text": "wondering"}], "claude")["parses"][0]
+    assert len(ws.records("parse")) == 1
+    fixed = ws.correct(parse["id"], {"type": "question"}, "tpm")
+    assert fixed["type"] == "question" and fixed["status"] == "confirmed"
+    assert len(ws.state()["questions"]) == 1
+
+
+def test_measurement_and_parameter_rule(tmp_path):
+    ws, adapter = make(tmp_path)
+    adapter.params = [{"name": "wall", "expression": "2 mm", "value": 2.0, "unit": "mm"}]
+    result = ws.add_measurement("b1/f0-", "b1/f0+", "", "tpm")
+    assert result["distance_mm"] == 40
+    assert result["annotation"]["measure"]["distance_mm"] == 40
+    ws.add_parameter_rule("wall", "must stay ≥ 2 mm", "tpm")
+    with refuse("not_found"):
+        ws.add_parameter_rule("nope", "x", "tpm")
+    assert ws.context_bundle()["rule_parameters"][0]["name"] == "wall"
+
+
+# ---------------------------------------------------------------- locks
+
+def test_edits_only_on_a_copy_and_plan_touching_lock_is_refused(tmp_path):
+    ws, _ = make(tmp_path)
+    ws.add_lock(["b1/f2+"], "do not touch the top", "lock", None, "tpm")
+    with refuse("not_a_copy"):
+        ws.begin_edit("thicken", ["b1/f1+"], "claude")
+    ws.start_revision("claude")
+    with refuse("locked"):
+        ws.begin_edit("shave the top", ["b1/f2+"], "claude")
+    assert len(ws.state()["lock_approvals"]) == 1
+    # asking again does not pile up requests
+    with refuse("locked"):
+        ws.begin_edit("shave the top", ["b1/f2+"], "claude")
+    assert len(ws.state()["lock_approvals"]) == 1
+    assert ws.begin_edit("thicken the side", ["b1/f1+"], "claude")["locks_ok_before"]
+    with refuse("edit_open"):
+        ws.begin_edit("another", [], "claude")
+
+
+def test_changed_locked_geometry_is_a_violation_even_if_indirect(tmp_path):
+    ws, adapter = make(tmp_path)
+    ws.add_lock(["b1/f2+"], "top face", "lock", None, "tpm")
+    ws.start_revision("claude")
+    ws.begin_edit("lengthen the part", ["b1/f0+"], "claude")
+    # lengthening the body also stretches the locked top face: an indirect change
+    adapter.model[0] = box_body("b1", "Bracket", [0, 0, 0, 50, 20, 10])
+    result = ws.finish_edit([{"what": "length", "value": 50, "unit": "mm", "reason": "requested"}], "claude")
+    assert result["ok"] is False
+    assert result["violations"][0]["token"] == "b1/f2+"
+    assert "area_mm2" in result["violations"][0]["fields"]
+    assert "action_required" in result
+    ws.submit_for_review("done", [{"requirement": "longer", "status": "met"}], "claude")
+    with refuse("blocked"):
+        ws.decide_review(True, "tpm")
+    # putting it back clears the violation
+    adapter.model[0] = box_body("b1", "Bracket", [0, 0, 0, 40, 20, 10])
+    assert ws.verify_locks()["ok"]
+    assert ws.decide_review(True, "tpm")["state"] == "approved"
+
+
+def test_deleted_locked_geometry_is_a_violation(tmp_path):
+    ws, adapter = make(tmp_path)
+    ws.add_lock(["b1"], "keep this body", "lock", None, "tpm")
+    adapter.model.clear()
+    result = ws.verify_locks()
+    assert result["violations"][0]["change"] == "removed"
+    assert result["violations"][0]["reason"] == "keep this body"
+
+
+def test_tpm_approval_lets_a_locked_edit_through_once(tmp_path):
+    ws, adapter = make(tmp_path)
+    lock = ws.add_lock(["b1/f2+"], "top", "lock", None, "tpm")
+    ws.start_revision("claude")
+    with refuse("locked"):
+        ws.begin_edit("raise the top", ["b1/f2+"], "claude")
+    request = ws.state()["lock_approvals"][0]
+    with refuse("tpm_only"):
+        ws.decide_override(request["id"], True, "claude")
+    ws.decide_override(request["id"], True, "tpm")
+    assert ws.begin_edit("raise the top", ["b1/f2+"], "claude")["overridden_locks"] == [lock["id"]]
+    adapter.model[0] = box_body("b1", "Bracket", [0, 0, 0, 40, 20, 12])
+    assert ws.finish_edit([], "claude")["ok"]  # the approved change is the new reference
+    with refuse("locked"):
+        ws.begin_edit("raise it again", ["b1/f2+"], "claude")
+
+
+def test_only_tpm_removes_locks_and_claude_locks_are_enforced(tmp_path):
+    ws, _ = make(tmp_path)
+    lock = ws.add_lock(["b1/f0-"], "mating face", "lock", None, "claude")
+    assert lock["status"] == "suggested"
+    with refuse("tpm_only"):
+        ws.remove_lock(lock["id"], "claude")
+    ws.start_revision("claude")
+    with refuse("locked"):
+        ws.begin_edit("x", ["b1/f0-"], "claude")
+    ws.remove_lock(lock["id"], "tpm")
+    assert ws.begin_edit("x", ["b1/f0-"], "claude")["edit_id"]
+
+
+def test_keepout_box_and_body(tmp_path):
+    ws, adapter = make(tmp_path)
+    ws.add_lock([], "wire path", "keepout", [100, 0, 0, 110, 10, 10], "tpm")
+    assert ws.verify_locks()["ok"]
+    adapter.model.append(box_body("b2", "Clip", [105, 0, 0, 120, 5, 5]))
+    result = ws.verify_locks()
+    assert result["keepout_intrusions"][0]["body_name"] == "Clip"
+    assert result["keepout_intrusions"][0]["reason"] == "wire path"
+    with pytest.raises(WorkspaceError):
+        ws.add_lock([], "nothing", "keepout", None, "tpm")
+    # a keepout drawn as a body does not collide with itself
+    ws2, adapter2 = make(tmp_path / "two", [box_body("k", "Keepout", [0, 0, 0, 5, 5, 5])])
+    adapter2.project_id = "two"
+    ws2.add_lock(["k"], "keep empty", "keepout", None, "tpm")
+    assert ws2.verify_locks()["ok"]
+
+
+# ---------------------------------------------------------------- accessories
+
+def test_measured_value_always_wins(tmp_path):
+    lib = AccessoryLibrary(local_dir=tmp_path / "acc")
+    assert lib.view("mg996r-servo")["dimensions"]["length"]["use"]["value"] == 40.7
+    assert "dimensions.length" in lib.view("mg996r-servo")["unconfirmed"]
+    lib.set_value("mg996r-servo", "dimensions", "length", 40.2, "mm", "measured", actor="tpm")
+    # later, lower-trust values do not displace the measurement
+    lib.set_value("mg996r-servo", "dimensions", "length", 41.0, "mm", "manufacturer_cad")
+    lib.set_value("mg996r-servo", "dimensions", "length", 40.9, "mm", "chat")
+    use = lib.view("mg996r-servo")["dimensions"]["length"]["use"]
+    assert (use["value"], use["source"], use["confirmed"]) == (40.2, "measured", True)
+    assert len(lib.view("mg996r-servo")["dimensions"]["length"]["all"]) == 4
+
+
+def test_trust_order_and_claude_cannot_claim_a_measurement(tmp_path):
+    entries = [{"value": 1, "source": "chat"}, {"value": 2, "source": "datasheet"}, {"value": 3, "source": "manufacturer_cad"}]
+    assert effective(entries)["value"] == 3
+    assert effective(entries[:2])["value"] == 2 and effective(entries[:2])["confirmed"] is False
+    assert effective([]) is None
+    lib = AccessoryLibrary(local_dir=tmp_path / "acc")
+    with pytest.raises(AccessoryError):
+        lib.set_value("x", "dimensions", "length", 1, "mm", "measured", actor="claude")
+    lib.set_value("x", "dimensions", "length", 12.5, "mm", "chat", actor="claude")
+    assert lib.view("x")["dimensions"]["length"]["use"]["confirmed"] is False
+    assert lib.approve("x", "dimensions", "length", as_measured=True)["source"] == "measured"
+
+
+def test_local_values_never_touch_the_community_library(tmp_path):
+    lib = AccessoryLibrary(local_dir=tmp_path / "acc")
+    before = (lib.community / "mg996r-servo.json").read_text()
+    lib.set_value("mg996r-servo", "dimensions", "length", 40.2, "mm", "measured", actor="tpm")
+    assert (lib.community / "mg996r-servo.json").read_text() == before
+    assert (tmp_path / "acc" / "mg996r-servo.json").exists()
+
+
+def test_insert_accessory_brings_keepouts_and_interfaces(tmp_path):
+    ws, adapter = make(tmp_path)
+    with refuse("not_a_copy"):
+        ws.accessory_insert("mg996r-servo", "claude")
+    ws.start_revision("claude")
+    out = ws.accessory_insert("mg996r-servo", "claude")
+    assert out["keepouts"] == 1 and out["interfaces"] == 2
+    state = ws.state()
+    assert state["accessories_in_design"][0]["accessory"] == "mg996r-servo"
+    assert [l["mode"] for l in state["locks"]] == ["keepout"]
+    assert {r["fit_class"] for r in state["regions"]} == {"slip", "clearance"}
+    assert ws.verify_locks()["ok"]  # the reference body is exempt from its own keepout
+    assert ws.context_bundle()["accessories"][0]["id"] == "mg996r-servo"
+    with refuse("tpm_only"):
+        ws.accessory_approve("mg996r-servo", "dimensions", "length", True, "claude")
+
+
+# ---------------------------------------------------------------- profiles
+
+def test_fit_offsets_come_from_the_profile_and_are_logged(tmp_path):
+    ws, _ = make(tmp_path)
+    pocket = ws.fit_dimension(40.7, "slip", "hole", "servo pocket length", "", "claude")
+    assert pocket["target_mm"] == 40.85 and pocket["calibrated"] is False and pocket["warning"]
+    assert ws.fit_dimension(8.0, "press", "hole", "", "", "claude")["target_mm"] == 7.95
+    assert ws.fit_dimension(8.0, "clearance", "shaft", "", "", "claude")["target_mm"] == 7.8
+    with refuse("bad_request"):
+        ws.fit_dimension(4.0, "heat_set", "hole", "", "", "claude")  # no number: ask, never guess
+    with refuse("bad_request"):
+        ws.fit_dimension(4.0, "snug", "hole", "", "", "claude")
+    log = ws.decisions()
+    assert log[0]["what"] == "servo pocket length" and "slip fit" in log[0]["reason"] and "placeholder" in log[0]["reason"]
+
+
+def test_calibration_and_feedback_stay_local(tmp_path):
+    ws, _ = make(tmp_path)
+    shared = (ws.profile_library.community / "bambu-a1-mini-pla.json").read_text()
+    coupon = ws.calibration_coupon()
+    assert len(coupon["holes"]) == len(profiles.COUPON_DELTAS_MM)
+    ws.record_calibration({"slip": 0.1}, "tpm")
+    assert ws.fit_dimension(10, "slip", "hole", "", "", "claude")["calibrated"] is True
+    assert ws.fit_feedback("slip", "too tight", "claude")["offset_mm"] == 0.15
+    assert ws.fit_feedback("slip", "too loose", "claude")["offset_mm"] == 0.1
+    assert (ws.profile_library.community / "bambu-a1-mini-pla.json").read_text() == shared
+
+
+def test_printability_checks(tmp_path):
+    profile = Workspace(MemoryAdapter(), state_root=tmp_path).profile_library.get("bambu-a1-mini-pla")
+    big = box_body("big", "Too big", [0, 0, 0, 200, 20, 10])
+    thin = box_body("thin", "Fin", [0, 0, 0, 30, 0.8, 20])
+    results = profiles.printability(profile, [big, thin])
+    by = {(r["check"], r["tokens"][0] if r["tokens"] else ""): r["status"] for r in results}
+    assert by[("build volume", "big")] == "fail"
+    assert by[("build volume", "thin")] == "pass"
+    assert any(r["check"] == "minimum wall" and r["status"] == "warn" and "0.8" in r["detail"] for r in results)
+    # a ceiling above the build plate is an overhang; the face on the plate is not
+    raised = box_body("r", "Raised", [0, 0, 5, 10, 10, 15])
+    floor_only = profiles.printability(profile, [raised])
+    assert all(r["status"] == "pass" for r in floor_only if r["check"] == "overhangs")
+    tilted = dict(raised, faces=raised["faces"] + [{"token": "c", "type": "plane", "normal": [0, 0, -1],
+                                                     "point_mm": [5, 5, 12], "bbox_mm": [2, 2, 12, 8, 8, 12]}])
+    assert any(r["check"] == "overhangs" and r["status"] == "warn" for r in profiles.printability(profile, [tilted]))
+
+
+# ---------------------------------------------------------------- regions
+
+def hole(token, x, y, radius=1.7):
+    return {"token": token, "type": "cylinder", "convex": False, "radius_mm": radius, "axis": [0, 0, 1],
+            "origin_mm": [x, y, 0], "bbox_mm": [x - radius, y - radius, 0, x + radius, y + radius, 10]}
+
+
+def test_rule_based_region_detection(tmp_path):
+    body = box_body("p", "Plate", [0, 0, 0, 80, 40, 10])
+    body["faces"] += [hole("h1", 10, 10), hole("h2", 59.5, 10), hole("h3", 10, 20), hole("h4", 59.5, 20)]
+    ws, _ = make(tmp_path, [body])
+    names = [r["name"] for r in ws.detect_regions("tpm")]
+    assert "M3 clearance hole pattern ×4 (Plate)" in names
+    assert "MG996R servo mounting pattern (Plate)" in names
+    assert any(n.startswith("Mounting face") for n in names)
+    assert all(r["status"] == "suggested" and r["source"] == "rule" for r in ws.state()["regions"])
+    assert ws.detect_regions("tpm") == []  # running again adds nothing new
+    region = ws.state()["regions"][0]
+    assert ws.confirm(region["id"], "tpm")["status"] == "confirmed"
+    assert ws.correct(region["id"], {"name": "Servo screws"}, "tpm")["name"] == "Servo screws"
+
+
+def test_pocket_matching_an_accessory():
+    # two facing pairs with gaps 19.85 and 40.85: an MG996R body with a slip fit
+    def wall(token, axis, sign, at):
+        normal = [0, 0, 0]
+        normal[axis] = sign
+        point = [20, 10, 5]
+        point[axis] = at
+        box = [0, 0, 0, 40.85, 19.85, 10]
+        box[axis] = box[axis + 3] = at
+        return {"token": token, "type": "plane", "normal": normal, "point_mm": point, "bbox_mm": box}
+    faces = [wall("x0", 0, 1, 0), wall("x1", 0, -1, 40.85), wall("y0", 1, 1, 0), wall("y1", 1, -1, 19.85)]
+    body = {"token": "h", "name": "Housing", "faces": faces, "bbox_mm": [-5, -5, 0, 46, 25, 10]}
+    servo = {"id": "mg996r-servo", "name": "MG996R servo", "envelope_mm": [40.7, 19.7, 42.9]}
+    found = regions.detect([body], [servo])
+    pocket = next(r for r in found if r["role"] == "pocket")
+    assert pocket["accessory"] == "mg996r-servo" and set(pocket["tokens"]) == {"x0", "x1", "y0", "y1"}
+
+
+def test_manual_grouping_and_claude_suggestions(tmp_path):
+    ws, _ = make(tmp_path)
+    mine = ws.save_region(["b1/f0-", "b1/f0+"], {"name": "End caps", "role": "cover"}, "tpm")
+    theirs = ws.save_region(["b1/f2+"], {"name": "Lid seat", "confidence": "medium"}, "claude")
+    assert (mine["status"], theirs["status"]) == ("confirmed", "suggested")
+    with refuse("bad_request"):
+        ws.save_region(["b1"], {"name": " "}, "tpm")
+
+
+# ---------------------------------------------------------------- review
+
+def test_review_cycle(tmp_path):
+    ws, adapter = make(tmp_path)
+    ws.start_revision("claude")
+    ws.begin_edit("lengthen", ["b1/f0+"], "claude")
+    with refuse("edit_open"):
+        ws.submit_for_review("x", [], "claude")
+    adapter.model[0] = box_body("b1", "Bracket", [0, 0, 0, 45, 20, 10])
+    ws.finish_edit([{"what": "length", "value": 45, "unit": "mm", "reason": "note asked for +5 mm"}], "claude")
+    with refuse("bad_request"):
+        ws.submit_for_review("x", [{"requirement": "r", "status": "done"}], "claude")
+    out = ws.submit_for_review("Lengthened by 5 mm", [{"requirement": "5 mm longer", "status": "met", "notes": "40 to 45"}], "claude")
+    changed = out["compare"]["bodies_changed"][0]
+    assert changed["volume_change_mm3"] == 1000 and "b1/f0+" in changed["faces_changed"]
+    assert {c["check"] for c in out["checks"]} >= {"fit classes", "locks", "keepouts", "build volume", "interference"}
+
+    with refuse("tpm_only"):
+        ws.add_review_comment(["b1"], "wrong", "x", "claude")
+    comment = ws.add_review_comment(["b1/f0+"], "wrong", "should be 50 not 45", "tpm")
+    with refuse("blocked"):
+        ws.decide_review(True, "tpm")
+    assert ws.decide_review(False, "tpm")["state"] == "sent_back"
+    assert ws.context_bundle()["tasks"][0]["text"] == "should be 50 not 45"  # open comments become the next task
+
+    assert ws.respond_to_review(comment["id"], "now 50 mm", "claude")["status"] == "addressed"
+    with refuse("tpm_only"):
+        ws.close_review_comment(comment["id"], False, "claude")
+    ws.close_review_comment(comment["id"], False, "tpm")
+    with refuse("tpm_only"):
+        ws.decide_review(True, "claude")
+    assert ws.decide_review(True, "tpm")["state"] == "approved"
+
+
+def test_rules_decisions_inbox_and_status(tmp_path):
+    ws, adapter = make(tmp_path)
+    assert ws.add_rule("always chamfer the bottom edge", "claude")["status"] == "proposed"
+    rule = ws.add_rule("M3 everywhere", "tpm")
+    assert rule["status"] == "active"
+    with refuse("tpm_only"):
+        ws.decide_rule(rule["id"], False, "claude")
+    proposed = ws.state()["rules"][0]
+    assert ws.decide_rule(proposed["id"], True, "tpm")[0]["status"] == "active"
+    assert len(ws.decide_rule(rule["id"], False, "tpm")) == 1
+    with refuse("bad_request"):
+        ws.log_decision({"what": "wall"}, "claude")
+
+    adapter.selection = ["b1/f2+"]
+    with refuse("tpm_only"):
+        ws.ask_claude("label", "", "claude")
+    ws.ask_claude("label", "focus on the top", "tpm")
+    assert ws.state()["inbox_unread"] == 1
+    inbox = ws.read_inbox("claude")
+    assert inbox[0]["selection"] == ["b1/f2+"] and "focus on the top" in inbox[0]["prompt"]
+    assert ws.read_inbox("claude") == []
+    assert ws.set_status("Building revision 2…", "claude")["text"] == "Building revision 2…"
+    with refuse("tpm_only"):
+        ws.update_settings({"safety_factor": 1.0}, "claude")
+    assert ws.update_settings({"safety_factor": 3, "bogus": 1}, "tpm")["safety_factor"] == 3
+
+
+def test_rough_sketch_is_locked_and_refinement_is_recorded(tmp_path):
+    ws, adapter = make(tmp_path)
+    adapter.extra = {"sk": {"type": "sketch", "name": "Rough", "curve_count": 2}, "sk2": {"type": "sketch", "name": "Refined"},
+                     "c1": {"type": "line", "length_mm": 41}}
+    adapter.sketches["sk"] = {"token": "sk", "name": "Rough", "curves": [{"token": "c1", "type": "line", "length_mm": 41}]}
+    ws.add_annotation(["c1"], "rectangle = MG996R pocket", "tpm")
+    brief = ws.sketch_brief("sk", "claude")
+    assert brief["notes"][0]["text"] == "rectangle = MG996R pocket"
+    ws.start_revision("claude")
+    with refuse("locked"):
+        ws.begin_edit("tidy the rough sketch", ["sk"], "claude")
+    with refuse("bad_request"):
+        ws.register_refined_sketch("sk", "sk2", [{"what": "length"}], "claude")
+    ws.register_refined_sketch("sk", "sk2", [{"what": "pocket length", "from": "41", "to": "40.85", "why": "MG996R + slip fit"}], "claude")
+    assert ws.state()["refinements"][0]["changes"][0]["to"] == "40.85"
+    adapter.extra["sk"]["curve_count"] = 3  # someone edits the original
+    assert ws.verify_locks()["violations"][0]["token"] == "sk"
+
+
+# ---------------------------------------------------------------- geometry
+
+def test_fingerprint_and_body_diff():
+    a = {"area_mm2": 100.0, "bbox_mm": [0, 0, 0, 10, 10, 0], "type": "plane", "name": "x"}
+    assert fingerprint_diff(a, dict(a, area_mm2=100.0000001, name="renamed")) == []
+    assert fingerprint_diff(a, dict(a, area_mm2=100.5)) == ["area_mm2"]
+    assert fingerprint_diff(a, {k: v for k, v in a.items() if k != "type"}) == ["type"]
+    old, new = box_body("b", "B", [0, 0, 0, 10, 10, 10]), box_body("b", "B", [0, 0, 0, 10, 10, 10])
+    assert diff_bodies([old], [new])["unchanged"]
+    extra = box_body("c", "C", [20, 0, 0, 30, 10, 10])
+    diff = diff_bodies([old], [new, extra])
+    assert diff["bodies_added"][0]["token"] == "c" and "c" in diff["changed_tokens"]
+    assert diff_bodies([old], [])["bodies_removed"][0]["token"] == "b"
+
+
+def test_thin_wall_needs_material_between_and_overlap():
+    plate = box_body("p", "P", [0, 0, 0, 30, 30, 1])["faces"]
+    assert thin_walls(plate, 1.2)[0]["thickness_mm"] == 1
+    assert thin_walls(plate, 0.8) == []
+    # two faces 1 mm apart that face each other are a gap, not a wall
+    facing = [{"token": "a", "type": "plane", "normal": [0, 0, 1], "point_mm": [0, 0, 0], "bbox_mm": [0, 0, 0, 5, 5, 0]},
+              {"token": "b", "type": "plane", "normal": [0, 0, -1], "point_mm": [0, 0, 1], "bbox_mm": [0, 0, 1, 5, 5, 1]}]
+    assert thin_walls(facing, 2) == []
