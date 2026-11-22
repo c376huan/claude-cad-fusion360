@@ -1,0 +1,73 @@
+{
+ "name": "608 ball bearing",
+ "category": "bearing",
+ "description": "8 x 22 x 7 mm deep-groove ball bearing (ISO dimension series).",
+ "dimensions": {
+  "length": [
+   {
+    "value": 22.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 15 size 608",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "width": [
+   {
+    "value": 22.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 15 size 608",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "height": [
+   {
+    "value": 7.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 15 size 608",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "bore": [
+   {
+    "value": 8.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 15 size 608",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "outer_diameter": [
+   {
+    "value": 22.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 15 size 608",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ]
+ },
+ "specs": {},
+ "keepouts": [],
+ "interfaces": [
+  {
+   "name": "outer race seat",
+   "type": "bore",
+   "fit_class": "press",
+   "description": "Outer race presses into a bore."
+  },
+  {
+   "name": "shaft",
+   "type": "shaft",
+   "fit_class": "slip",
+   "description": "8 mm shaft through the inner race."
+  }
+ ]
+}

@@ -1,0 +1,57 @@
+{
+ "name": "M3 socket head cap screw",
+ "category": "fastener",
+ "description": "ISO 4762 M3 screw. Length varies.",
+ "dimensions": {
+  "thread_diameter": [
+   {
+    "value": 3.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 4762",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "head_diameter": [
+   {
+    "value": 5.5,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 4762",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "head_height": [
+   {
+    "value": 3.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 4762",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "clearance_hole": [
+   {
+    "value": 3.4,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "ISO 273 medium",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ]
+ },
+ "specs": {},
+ "keepouts": [],
+ "interfaces": [
+  {
+   "name": "clearance hole",
+   "type": "hole",
+   "fit_class": "clearance",
+   "description": "Screw passes through freely."
+  }
+ ]
+}

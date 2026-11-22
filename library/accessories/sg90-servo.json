@@ -1,0 +1,88 @@
+{
+ "name": "SG90 micro servo",
+ "category": "servo",
+ "description": "9 g micro servo. Nominal figures from the common public datasheet; clones vary, so measure yours.",
+ "dimensions": {
+  "length": [
+   {
+    "value": 22.2,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "width": [
+   {
+    "value": 11.8,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "height": [
+   {
+    "value": 31.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "tab_length": [
+   {
+    "value": 32.2,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "tab_thickness": [
+   {
+    "value": 2.5,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ]
+ },
+ "specs": {
+  "mass": [
+   {
+    "value": 9,
+    "unit": "g",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "stall_torque_4v8": [
+   {
+    "value": 1.8,
+    "unit": "kg·cm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ]
+ },
+ "keepouts": [],
+ "interfaces": [
+  {
+   "name": "body pocket",
+   "type": "pocket",
+   "fit_class": "slip",
+   "description": "Case drops into a rectangular pocket."
+  }
+ ]
+}

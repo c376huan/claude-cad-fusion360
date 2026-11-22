@@ -1,0 +1,132 @@
+{
+ "name": "MG996R servo",
+ "category": "servo",
+ "description": "Standard-size metal-gear hobby servo. Nominal figures from the common public datasheet; clones vary, so measure yours.",
+ "dimensions": {
+  "length": [
+   {
+    "value": 40.7,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "width": [
+   {
+    "value": 19.7,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "height": [
+   {
+    "value": 42.9,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "tab_length": [
+   {
+    "value": 54.0,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "tab_thickness": [
+   {
+    "value": 2.5,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "mount_hole_diameter": [
+   {
+    "value": 4.5,
+    "unit": "mm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ]
+ },
+ "specs": {
+  "mass": [
+   {
+    "value": 55,
+    "unit": "g",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "stall_torque_4v8": [
+   {
+    "value": 9.4,
+    "unit": "kg·cm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ],
+  "stall_torque_6v": [
+   {
+    "value": 11,
+    "unit": "kg·cm",
+    "source": "datasheet",
+    "source_ref": "nominal datasheet value; verify by measuring",
+    "approved": false,
+    "updated": "2026-11-22T00:00:00Z"
+   }
+  ]
+ },
+ "hole_pattern": {
+  "spacing_x_mm": 49.5,
+  "spacing_y_mm": 10.0,
+  "count": 4
+ },
+ "keepouts": [
+  {
+   "name": "wire exit",
+   "box_mm": [
+    -8,
+    4.85,
+    0,
+    0,
+    14.85,
+    8
+   ],
+   "reason": "Cable leaves the case on this side; keep it clear."
+  }
+ ],
+ "interfaces": [
+  {
+   "name": "body pocket",
+   "type": "pocket",
+   "fit_class": "slip",
+   "description": "Case drops into a rectangular pocket."
+  },
+  {
+   "name": "mounting tabs",
+   "type": "fastener",
+   "fit_class": "clearance",
+   "description": "Four screw holes through the tabs."
+  }
+ ]
+}
