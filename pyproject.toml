@@ -1,6 +1,6 @@
 [project]
 name = "claude-cad"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source context layer that lets you direct Claude on CAD work in Autodesk Fusion."
 readme = "README.md"
 license = "MIT"

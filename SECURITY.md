@@ -16,11 +16,18 @@ attacker could do with it. You should get a reply within a week.
   with owner-only permissions. Every bridge request must carry that token. The
   file is removed when the add-in stops. The token is never logged and never
   returned to the model.
+- **Small bridge surface.** Only a fixed list of adapter methods can be called
+  over the bridge. The add-in writes exported files only inside its own state
+  folder, and adds geometry only to a working copy.
 - **No AI or API calls** from the add-in or server. They hold no API keys.
-- **CAD content is untrusted.** Part names, annotations and document text are
-  returned to the model inside an envelope marked as untrusted data, so they
-  are read as content and not as instructions.
+- **CAD content is untrusted.** Part names, notes and document text are
+  returned to the model inside an envelope marked as untrusted data, and the
+  panel only ever inserts them as text, never as HTML.
 - **Edits happen on a copy**, never on the user's original design.
+- **TPM-only actions** (approve, unlock, confirm a measurement) cannot be
+  performed through the MCP server.
+- **Personal data stays local.** Measurements, calibration, document names and
+  decision logs are written to the state folder, not the repository.
 
 ## If a secret is ever committed
 

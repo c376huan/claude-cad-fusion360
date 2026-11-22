@@ -45,6 +45,7 @@ core.[0-9]*
 # Community library entries are the one exception and are reviewed by hand
 !library/**/*.step
 !library/**/*.stp
+*.claudecad.json
 local/
 personal/
 screenshots/
