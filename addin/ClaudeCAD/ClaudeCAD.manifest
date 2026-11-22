@@ -1,0 +1,13 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "addin",
+  "id": "351edb2d-2019-40f2-84cb-63bce215da02",
+  "author": "Claude CAD contributors",
+  "description": {
+    "": "Annotation, highlighting and review panel that gives Claude context about your design."
+  },
+  "version": "0.1.0",
+  "runOnStartup": false,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

@@ -1,0 +1,28 @@
+[project]
+name = "claude-cad"
+version = "0.1.0"
+description = "Open-source context layer that lets you direct Claude on CAD work in Autodesk Fusion."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp==2.3.0",
+]
+
+[project.scripts]
+claude-cad-server = "claude_cad_server.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["core/claude_cad_core", "server/claude_cad_server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

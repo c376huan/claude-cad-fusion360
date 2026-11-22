@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claude CAD</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px/1.4 -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 12px; }
+  h1 { font-size: 14px; margin: 0 0 4px; }
+  #status { font-size: 12px; opacity: 0.75; margin-bottom: 12px; }
+  button { font: inherit; padding: 6px 10px; margin: 0 6px 8px 0; cursor: pointer; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { border: 1px solid rgba(128,128,128,0.4); border-radius: 6px; padding: 6px 8px;
+       margin-bottom: 6px; cursor: default; }
+  li:hover, li:focus { outline: 2px solid #3b82f6; }
+  .type { font-weight: 600; }
+  .meta { font-size: 12px; opacity: 0.75; overflow-wrap: anywhere; }
+  #empty, #error { font-size: 12px; opacity: 0.75; }
+  #error { color: #dc2626; opacity: 1; }
+</style>
+</head>
+<body>
+  <h1>Claude CAD</h1>
+  <div id="status">Bridge: checking…</div>
+
+  <button id="pin">Pin current selection</button>
+  <button id="clear">Clear list</button>
+  <div id="error" role="alert"></div>
+
+  <ul id="items"></ul>
+  <div id="empty">Select geometry in the model, then pin it. Hover a pinned item to highlight it.</div>
+
+<script>
+(function () {
+  var itemsEl = document.getElementById('items');
+  var emptyEl = document.getElementById('empty');
+  var errorEl = document.getElementById('error');
+  var statusEl = document.getElementById('status');
+  var pinned = [];
+
+  function send(action, params) {
+    if (!window.adsk || !adsk.fusionSendData) {
+      return Promise.reject(new Error('Not running inside Fusion.'));
+    }
+    return adsk.fusionSendData(action, JSON.stringify(params || {})).then(function (raw) {
+      var reply = JSON.parse(raw || '{}');
+      if (!reply.ok) { throw new Error(reply.error || 'Add-in error.'); }
+      return reply.result;
+    });
+  }
+
+  function showError(err) { errorEl.textContent = err ? String(err.message || err) : ''; }
+
+  function describe(item) {
+    var parts = [];
+    if (item.name) parts.push(item.name);
+    if (item.body) parts.push('body: ' + item.body);
+    if (item.component) parts.push('component: ' + item.component);
+    if (item.geometry) parts.push(item.geometry);
+    if (item.area_cm2 != null) parts.push((item.area_cm2 * 100).toFixed(2) + ' mm²');
+    if (item.length_cm != null) parts.push((item.length_cm * 10).toFixed(3) + ' mm');
+    return parts.join(' · ');
+  }
+
+  // Names come from the CAD file, so they are only ever set as text, never as HTML.
+  function render() {
+    itemsEl.textContent = '';
+    pinned.forEach(function (item) {
+      var li = document.createElement('li');
+      li.tabIndex = 0;
+      var type = document.createElement('div');
+      type.className = 'type';
+      type.textContent = item.type || 'Entity';
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = describe(item);
+      li.appendChild(type);
+      li.appendChild(meta);
+      var on = function () { send('highlight', { tokens: [item.token] }).then(function () { showError(); }, showError); };
+      var off = function () { send('clear_highlight').catch(showError); };
+      li.addEventListener('mouseenter', on);
+      li.addEventListener('mouseleave', off);
+      li.addEventListener('focus', on);
+      li.addEventListener('blur', off);
+      itemsEl.appendChild(li);
+    });
+    emptyEl.style.display = pinned.length ? 'none' : '';
+  }
+
+  document.getElementById('pin').addEventListener('click', function () {
+    send('get_selection').then(function (result) {
+      showError();
+      (result.items || []).forEach(function (item) {
+        if (!item.token) return;
+        var known = pinned.some(function (p) { return p.token === item.token; });
+        if (!known) pinned.push(item);
+      });
+      if (!(result.items || []).length) showError('Nothing is selected in the model.');
+      render();
+    }, showError);
+  });
+
+  document.getElementById('clear').addEventListener('click', function () {
+    pinned = [];
+    showError();
+    render();
+  });
+
+  function refreshStatus() {
+    send('status').then(function (result) {
+      statusEl.textContent = 'Bridge: ' + (result.bridge_running ? 'listening (local only)' : 'stopped');
+    }, function () { statusEl.textContent = 'Bridge: unknown'; });
+  }
+
+  window.fusionJavaScriptHandler = { handle: function () { return 'OK'; } };
+  setTimeout(refreshStatus, 300);
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+# --- Secrets and environment ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*.keystore
+credentials.json
+secrets.json
+token.json
+tokens.json
+bridge.json
+
+# --- Databases, token stores, caches ---
+*.db
+*.sqlite
+*.sqlite3
+data/
+.cache/
+cache/
+
+# --- Logs, dumps, captures ---
+*.log
+logs/
+*.har
+*.dmp
+*.crash
+core.[0-9]*
+
+# --- Personal CAD and measurements (stay local) ---
+*.f3d
+*.f3z
+*.step
+*.stp
+*.iges
+*.igs
+*.stl
+*.3mf
+# Community library entries are the one exception and are reviewed by hand
+!library/**/*.step
+!library/**/*.stp
+local/
+personal/
+screenshots/
+*.local.json
+*.local.toml
+*.local.yaml
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# --- Build output ---
+dist/
+build/
+node_modules/
+
+# --- Editor and OS junk ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~
+
+# --- Claude Code local state ---
+.claude/settings.local.json
