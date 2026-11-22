@@ -1,78 +1,187 @@
-"""Fusion-side handlers for bridge requests and palette actions.
+"""The Fusion adapter: answers geometry questions and stores records in Fusion.
 
-Fusion's API may only be called on the main thread. Bridge requests arrive on
-socket threads, so ``MainThreadRunner`` hands each one to the main thread
-through a Fusion custom event and waits for the answer.
+Implements the contract in ``claude_cad_core.adapter``. Everything here must
+run on Fusion's main thread; ``MainThreadRunner`` brings bridge requests there.
 
-Lengths are in centimetres, areas in cm^2 and volumes in cm^3, which are
-Fusion's internal units.
+Fusion works in centimetres internally. Every length that leaves this module
+is converted to millimetres (areas mm^2, volumes mm^3, angles degrees).
+
+Records live in Fusion attributes (group "ClaudeCAD") on the geometry they
+describe, so they follow the model and travel with the document.
 """
 
 from __future__ import annotations
 
+import json
+import math
+import os
+import re
 import threading
+import time
 import uuid
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 import adsk.core
 import adsk.fusion
 
+from claude_cad_core.adapter import ADAPTER_METHODS, AdapterError
+from claude_cad_core.locks import keepout_intrusions_by_box
+from claude_cad_core.paths import state_dir
+
 from .bridge import PROTOCOL_VERSION, BridgeError
 
-ADDIN_VERSION = "0.1.0"
-MAX_TOKENS_PER_CALL = 200
-MAIN_THREAD_TIMEOUT_S = 15.0
+ADDIN_VERSION = "0.2.0"
+GROUP = "ClaudeCAD"
+REC_PREFIX = "rec_"
+PROJECT_ATTR = "project_id"
+COPY_ATTR = "working_copy"
+MM = 10.0
+MAX_FACES_PER_BODY = 3000
+DEFAULT_TIMEOUT_S = 30.0
+SLOW_TIMEOUT_S = {"start_revision": 170.0, "export_step": 110.0, "import_step": 110.0, "interference": 110.0}
+
+
+def _try(getter: Callable[[], Any], default: Any = None) -> Any:
+    try:
+        return getter()
+    except Exception:  # noqa: BLE001 - many properties exist on some entity types only
+        return default
 
 
 def _short_type(entity: Any) -> str:
-    try:
-        return str(entity.objectType).split("::")[-1]
-    except Exception:  # noqa: BLE001
-        return "Unknown"
+    return str(_try(lambda: entity.objectType, "Unknown")).split("::")[-1]
 
 
-def _try(getter: Callable[[], Any]) -> Any:
-    try:
-        return getter()
-    except Exception:  # noqa: BLE001 - many properties exist on some types only
-        return None
+def _pt(point: Any) -> List[float]:
+    return [round(point.x * MM, 5), round(point.y * MM, 5), round(point.z * MM, 5)]
+
+
+def _vec(vector: Any) -> List[float]:
+    return [round(vector.x, 6), round(vector.y, 6), round(vector.z, 6)]
+
+
+def _bbox(entity: Any) -> Optional[List[float]]:
+    box = _try(lambda: entity.boundingBox)
+    return (_pt(box.minPoint) + _pt(box.maxPoint)) if box else None
+
+
+def _surface_kind(geometry: Any) -> str:
+    types = adsk.core.SurfaceTypes
+    names = {types.PlaneSurfaceType: "plane", types.CylinderSurfaceType: "cylinder", types.ConeSurfaceType: "cone",
+             types.SphereSurfaceType: "sphere", types.TorusSurfaceType: "torus"}
+    return names.get(_try(lambda: geometry.surfaceType), "other")
+
+
+def _face_fingerprint(face: Any) -> Dict[str, Any]:
+    geometry = face.geometry
+    kind = _surface_kind(geometry)
+    fp: Dict[str, Any] = {"type": kind, "area_mm2": round(face.area * MM * MM, 4), "bbox_mm": _bbox(face)}
+    centroid = _try(lambda: face.centroid)
+    if centroid:
+        fp["centroid_mm"] = _pt(centroid)
+    on_face = _try(lambda: face.pointOnFace)
+    normal = None
+    if on_face:
+        result = _try(lambda: face.evaluator.getNormalAtPoint(on_face))
+        if result and result[0]:
+            normal = result[1]
+    if kind == "plane" and on_face and normal:
+        fp["normal"] = _vec(normal)
+        fp["point_mm"] = _pt(on_face)
+    elif kind == "cylinder":
+        fp["radius_mm"] = round(geometry.radius * MM, 5)
+        fp["axis"] = _vec(geometry.axis)
+        fp["origin_mm"] = _pt(geometry.origin)
+        if on_face and normal:
+            radial = geometry.origin.vectorTo(on_face)
+            along = radial.dotProduct(geometry.axis)
+            radial = adsk.core.Vector3D.create(radial.x - along * geometry.axis.x, radial.y - along * geometry.axis.y,
+                                               radial.z - along * geometry.axis.z)
+            fp["convex"] = bool(normal.dotProduct(radial) > 0)
+    return fp
+
+
+def fingerprint(entity: Any) -> Dict[str, Any]:
+    """A description of the entity's shape that only changes if the entity does."""
+    kind = _short_type(entity)
+    if kind == "BRepFace":
+        return _face_fingerprint(entity)
+    fp: Dict[str, Any] = {"type": kind}
+    box = _bbox(entity)
+    if box:
+        fp["bbox_mm"] = box
+    if kind == "BRepBody":
+        fp.update({"volume_mm3": round(entity.volume * MM**3, 3), "area_mm2": round(entity.area * MM * MM, 3),
+                   "face_count": entity.faces.count})
+        centre = _try(lambda: entity.physicalProperties.centerOfMass)
+        if centre:
+            fp["centroid_mm"] = _pt(centre)
+    elif kind == "BRepEdge":
+        fp["length_mm"] = round(entity.length * MM, 5)
+    elif kind == "Sketch":
+        fp.update({"curve_count": entity.sketchCurves.count, "point_count": entity.sketchPoints.count,
+                   "profile_count": _try(lambda: entity.profiles.count, 0),
+                   "dimensions": [round(d.parameter.value, 6) for d in entity.sketchDimensions if _try(lambda d=d: d.parameter)]})
+    elif kind.startswith("Sketch") and kind != "SketchPoint" and not kind.endswith("Dimension"):
+        fp["length_mm"] = round(_try(lambda: entity.length, 0.0) * MM, 5)
+        fp["construction"] = bool(_try(lambda: entity.isConstruction, False))
+    elif kind == "SketchPoint":
+        fp["point_mm"] = _pt(entity.worldGeometry)
+    elif kind.endswith("Dimension"):
+        fp["value"] = round(_try(lambda: entity.parameter.value, 0.0), 6)
+        fp["expression"] = _try(lambda: entity.parameter.expression, "")
+    elif kind.endswith("Feature"):
+        faces = _try(lambda: list(entity.faces), []) or []
+        fp.update({"face_count": len(faces), "area_mm2": round(sum(f.area for f in faces) * MM * MM, 3),
+                   "suppressed": bool(_try(lambda: entity.isSuppressed, False)),
+                   "healthy": _try(lambda: entity.healthState, 0) == 0})
+        boxes = [b for b in (_bbox(f) for f in faces) if b]
+        if boxes:
+            fp["bbox_mm"] = [min(b[i] for b in boxes) for i in range(3)] + [max(b[i] for b in boxes) for i in range(3, 6)]
+    elif kind == "Occurrence":
+        fp["transform"] = [round(v, 6) for v in _try(lambda: entity.transform2.asArray(), [])]
+    elif kind.endswith("Parameter"):
+        fp["value"] = round(entity.value, 6)
+        fp["expression"] = entity.expression
+    return fp
 
 
 def describe_entity(entity: Any) -> Dict[str, Any]:
-    info: Dict[str, Any] = {
-        "token": _try(lambda: entity.entityToken),
-        "type": _short_type(entity),
-    }
-    name = _try(lambda: entity.name)
-    if isinstance(name, str) and name:
-        info["name"] = name
-    body_name = _try(lambda: entity.body.name)
-    if isinstance(body_name, str) and body_name:
-        info["body"] = body_name
-    component_name = _try(lambda: entity.parentComponent.name) or _try(
-        lambda: entity.body.parentComponent.name
-    )
-    if isinstance(component_name, str) and component_name:
-        info["component"] = component_name
-    for key, getter in (
-        ("area_cm2", lambda: entity.area),
-        ("length_cm", lambda: entity.length),
-        ("volume_cm3", lambda: entity.volume),
-    ):
+    info: Dict[str, Any] = {"token": _try(lambda: entity.entityToken), "type": _short_type(entity)}
+    for key, getter in (("name", lambda: entity.name), ("body", lambda: entity.body.name),
+                        ("component", lambda: entity.parentComponent.name)):
         value = _try(getter)
-        if isinstance(value, (int, float)):
-            info[key] = round(float(value), 6)
-    surface_type = _try(lambda: _short_type(entity.geometry))
-    if surface_type and surface_type != "Unknown":
-        info["geometry"] = surface_type
+        if isinstance(value, str) and value:
+            info[key] = value
+    if "component" not in info:
+        value = _try(lambda: entity.body.parentComponent.name)
+        if value:
+            info["component"] = value
+    shape = _try(lambda: fingerprint(entity), {})
+    for key in ("area_mm2", "length_mm", "volume_mm3", "radius_mm", "bbox_mm"):
+        if key in shape:
+            info[key] = shape[key]
+    if shape.get("type") and info["type"] == "BRepFace":
+        info["geometry"] = shape["type"]
     return info
 
 
-class FusionHost:
-    """Everything here runs on Fusion's main thread."""
+def _under_state_dir(path: str) -> str:
+    """Files are only read from or written to Claude CAD's own state folder."""
+    real = os.path.realpath(path)
+    root = os.path.realpath(str(state_dir()))
+    if not (real == root or real.startswith(root + os.sep)):
+        raise AdapterError("bad_path", "That path is outside Claude CAD's state folder.")
+    return real
 
-    def __init__(self, app: adsk.core.Application):
+
+class FusionHost:
+    def __init__(self, app: adsk.core.Application, notify: Optional[Callable[[str], None]] = None):
         self._app = app
+        self._notify = notify
+        self._overlay_groups: List[Any] = []
+
+    # ------------------------------------------------------------ helpers
 
     @property
     def _ui(self) -> adsk.core.UserInterface:
@@ -81,52 +190,66 @@ class FusionHost:
     def _design(self) -> adsk.fusion.Design:
         design = adsk.fusion.Design.cast(self._app.activeProduct)
         if not design:
-            raise BridgeError("no_design", "No Fusion design is active.")
+            raise AdapterError("no_design", "No Fusion design is active.")
         return design
 
-    def ping(self, _params: dict) -> Dict[str, Any]:
-        document = _try(lambda: self._app.activeDocument.name)
-        return {
-            "addin_version": ADDIN_VERSION,
-            "protocol": PROTOCOL_VERSION,
-            "fusion_version": _try(lambda: self._app.version),
-            "document": document,
-            "has_design": bool(adsk.fusion.Design.cast(self._app.activeProduct)),
-        }
+    def _find(self, token: str) -> List[Any]:
+        return list(_try(lambda: self._design().findEntityByToken(token), []) or [])
 
-    def get_selection(self, _params: dict) -> Dict[str, Any]:
+    def _solid_bodies(self) -> List[Any]:
+        bodies = []
+        for component in self._design().allComponents:
+            for body in component.bRepBodies:
+                if _try(lambda body=body: body.isSolid, True):
+                    bodies.append(body)
+        return bodies
+
+    def _root_attr(self, name: str) -> Optional[str]:
+        attr = self._design().rootComponent.attributes.itemByName(GROUP, name)
+        return attr.value if attr else None
+
+    # ------------------------------------------------------------ status and selection
+
+    def status(self) -> Dict[str, Any]:
+        document = _try(lambda: self._app.activeDocument.name)
+        design = adsk.fusion.Design.cast(self._app.activeProduct)
+        info = {"adapter": "fusion", "addin_version": ADDIN_VERSION, "protocol": PROTOCOL_VERSION,
+                "fusion_version": _try(lambda: self._app.version), "document": document, "has_design": bool(design)}
+        if not design:
+            return info
+        project_id = self._root_attr(PROJECT_ATTR)
+        if not project_id:
+            project_id = uuid.uuid4().hex
+            design.rootComponent.attributes.add(GROUP, PROJECT_ATTR, project_id)
+        copy = _try(lambda: json.loads(self._root_attr(COPY_ATTR) or "null"))
+        info.update({"project_id": project_id, "is_working_copy": bool(copy),
+                     "original": (copy or {}).get("original"),
+                     "parametric": design.designType == adsk.fusion.DesignTypes.ParametricDesignType})
+        return info
+
+    def get_selection(self) -> Dict[str, Any]:
         selections = self._ui.activeSelections
-        items: List[Dict[str, Any]] = []
+        items = []
         for index in range(selections.count):
             selection = selections.item(index)
             info = describe_entity(selection.entity)
             point = _try(lambda: selection.point)
             if point is not None:
-                info["pick_point_cm"] = [round(point.x, 6), round(point.y, 6), round(point.z, 6)]
+                info["pick_point_mm"] = _pt(point)
             items.append(info)
-        return {
-            "document": _try(lambda: self._app.activeDocument.name),
-            "units": "cm",
-            "count": len(items),
-            "items": items,
-        }
+        return {"document": _try(lambda: self._app.activeDocument.name), "units": "mm", "count": len(items), "items": items}
 
-    def highlight(self, params: dict) -> Dict[str, Any]:
-        tokens = params.get("tokens")
-        if not isinstance(tokens, list) or not all(isinstance(t, str) for t in tokens):
-            raise BridgeError("bad_request", "'tokens' must be a list of strings.")
-        if len(tokens) > MAX_TOKENS_PER_CALL:
-            raise BridgeError("bad_request", f"At most {MAX_TOKENS_PER_CALL} tokens per call.")
-        design = self._design()
+    def describe(self, tokens: List[str]) -> List[Dict[str, Any]]:
+        return [describe_entity(entity) for token in tokens for entity in self._find(token)[:1]]
+
+    def highlight(self, tokens: List[str]) -> Dict[str, Any]:
         selections = self._ui.activeSelections
         selections.clear()
-        highlighted = 0
-        missing: List[str] = []
+        highlighted, missing = 0, []
         for token in tokens:
-            entities = _try(lambda: design.findEntityByToken(token)) or []
             added = False
-            for entity in entities:
-                if _try(lambda: selections.add(entity)):
+            for entity in self._find(token):
+                if _try(lambda entity=entity: selections.add(entity)):
                     added = True
             if added:
                 highlighted += 1
@@ -134,17 +257,371 @@ class FusionHost:
                 missing.append(token)
         return {"highlighted": highlighted, "missing": missing}
 
-    def clear_highlight(self, _params: dict) -> Dict[str, Any]:
+    def clear_highlight(self) -> Dict[str, Any]:
         self._ui.activeSelections.clear()
         return {"cleared": True}
 
-    def methods(self) -> Dict[str, Callable[[dict], Any]]:
-        return {
-            "ping": self.ping,
-            "get_selection": self.get_selection,
-            "highlight": self.highlight,
-            "clear_highlight": self.clear_highlight,
-        }
+    # ------------------------------------------------------------ records (attributes)
+
+    def _record_attributes(self, name: Optional[str] = None) -> List[Any]:
+        design = self._design()
+        if name:
+            return list(design.findAttributes(GROUP, name))
+        found = _try(lambda: list(design.findAttributes(GROUP, "re:" + REC_PREFIX + ".*")))
+        if found is None:
+            found = [a for a in design.findAttributes(GROUP, "") if a.name.startswith(REC_PREFIX)]
+        return found
+
+    def list_records(self) -> List[Dict[str, Any]]:
+        root = self._design().rootComponent
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for attr in self._record_attributes():
+            parent = _try(lambda attr=attr: attr.parent)
+            if parent is None:
+                continue  # the geometry it was on is gone
+            data = _try(lambda attr=attr: json.loads(attr.value))
+            if not isinstance(data, dict) or "id" not in data:
+                continue
+            entry = grouped.setdefault(data["id"], {"record": None, "entities": [], "doc": False, "loose": []})
+            if parent == root and ("_doc" in data or "_loose" in data):
+                entry["doc"] = entry["doc"] or bool(data.get("_doc"))
+                entry["loose"] = data.get("_loose", [])
+            else:
+                entry["entities"].append(parent)
+            entry["record"] = {k: v for k, v in data.items() if k not in ("_doc", "_loose")}
+        records = []
+        for entry in grouped.values():
+            entities = list(entry["entities"])
+            for token in entry["loose"]:
+                entities.extend(self._find(token)[:1])
+            if not entities and not entry["doc"]:
+                continue  # all of its geometry was deleted
+            record = entry["record"]
+            described = [describe_entity(e) for e in entities]
+            record["tokens"] = [d["token"] for d in described if d.get("token")]
+            record["entities"] = [{k: d[k] for k in ("token", "type", "name", "body") if k in d} for d in described]
+            records.append(record)
+        return records
+
+    def put_record(self, record: Dict[str, Any], tokens: List[str]) -> Dict[str, Any]:
+        name = REC_PREFIX + str(record["id"])
+        for attr in self._record_attributes(name):
+            _try(lambda attr=attr: attr.deleteMe())
+        value = json.dumps(record)
+        loose = []
+        for token in tokens:
+            entities = self._find(token)
+            if not entities or _try(lambda: entities[0].attributes.add(GROUP, name, value)) is None:
+                loose.append(token)  # this kind of entity cannot hold attributes
+        if not tokens or loose:
+            marker = dict(record, _doc=not tokens, _loose=loose)
+            self._design().rootComponent.attributes.add(GROUP, name, json.dumps(marker))
+        return {"id": record["id"]}
+
+    def delete_record(self, record_id: str) -> Dict[str, Any]:
+        attrs = self._record_attributes(REC_PREFIX + str(record_id))
+        for attr in attrs:
+            _try(lambda attr=attr: attr.deleteMe())
+        return {"deleted": bool(attrs)}
+
+    # ------------------------------------------------------------ geometry
+
+    def snapshot(self, tokens: List[str]) -> Dict[str, Any]:
+        result: Dict[str, Any] = {}
+        for token in tokens:
+            entities = self._find(token)
+            result[token] = _try(lambda: fingerprint(entities[0])) if entities else None
+        return result
+
+    def bodies(self, detail: bool = False) -> List[Dict[str, Any]]:
+        found = []
+        for body in self._solid_bodies():
+            info = {"token": body.entityToken, "name": body.name, "component": _try(lambda body=body: body.parentComponent.name),
+                    "visible": bool(_try(lambda body=body: body.isVisible, True))}
+            info.update({k: v for k, v in fingerprint(body).items() if k != "type"})
+            if detail:
+                faces = []
+                if body.faces.count <= MAX_FACES_PER_BODY:
+                    for face in body.faces:
+                        shape = _try(lambda face=face: _face_fingerprint(face))
+                        if shape:
+                            faces.append(dict(shape, token=face.entityToken))
+                info["faces"] = faces
+            found.append(info)
+        return found
+
+    def measure(self, token_a: str, token_b: str) -> Dict[str, Any]:
+        first, second = self._find(token_a), self._find(token_b)
+        if not first or not second:
+            raise AdapterError("not_found", "One of the entities no longer exists.")
+        manager = self._app.measureManager
+        try:
+            distance = manager.measureMinimumDistance(first[0], second[0]).value * MM
+        except Exception:  # noqa: BLE001
+            raise AdapterError("cannot_measure", "Fusion could not measure between those two entities.") from None
+        angle = _try(lambda: math.degrees(manager.measureAngle(first[0], second[0]).value))
+        return {"distance_mm": round(distance, 5), "angle_deg": round(angle, 4) if angle is not None else None,
+                "method": "minimum distance"}
+
+    def parameters(self) -> List[Dict[str, Any]]:
+        found = []
+        for parameter in self._design().allParameters:
+            unit = _try(lambda parameter=parameter: parameter.unit, "")
+            entry = {"name": parameter.name, "expression": parameter.expression, "unit": unit,
+                     "comment": _try(lambda parameter=parameter: parameter.comment, "")}
+            if unit in ("mm", "cm", "m", "in", "ft"):
+                entry["value_mm"] = round(parameter.value * MM, 5)
+            elif unit in ("deg", "rad"):
+                entry["value_deg"] = round(math.degrees(parameter.value), 5)
+            else:
+                entry["value"] = parameter.value
+            found.append(entry)
+        return found
+
+    def timeline(self) -> List[Dict[str, Any]]:
+        timeline = _try(lambda: self._design().timeline)
+        if timeline is None:
+            return []
+        found = []
+        for index in range(timeline.count):
+            item = timeline.item(index)
+            entity = _try(lambda item=item: item.entity)
+            entry = {"index": index, "name": _try(lambda item=item: item.name, ""), "type": _short_type(entity) if entity else "",
+                     "suppressed": bool(_try(lambda item=item: item.isSuppressed, False))}
+            token = _try(lambda: entity.entityToken) if entity else None
+            if token:
+                entry["token"] = token
+            found.append(entry)
+        return found
+
+    def interference(self) -> List[Dict[str, Any]]:
+        bodies = [b for b in self._solid_bodies() if _try(lambda b=b: b.isVisible, True)]
+        if len(bodies) < 2:
+            return []
+        collection = adsk.core.ObjectCollection.create()
+        for body in bodies:
+            collection.add(body)
+        design = self._design()
+        try:
+            results = design.analyzeInterference(design.createInterferenceInput(collection))
+        except Exception:  # noqa: BLE001
+            raise AdapterError("interference_failed", "Fusion could not run the interference analysis.") from None
+        found = []
+        for result in results:
+            one, two = result.entityOne, result.entityTwo
+            found.append({"a": _try(lambda: one.entityToken), "b": _try(lambda: two.entityToken),
+                          "a_name": _try(lambda: one.name), "b_name": _try(lambda: two.name),
+                          "volume_mm3": round(_try(lambda: result.interferenceBody.volume, 0.0) * MM**3, 4)})
+        return found
+
+    def keepout_intrusions(self, specs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """True solid intersection between each keepout volume and every other body."""
+        manager = adsk.fusion.TemporaryBRepManager.get()
+        bodies = self._solid_bodies()
+        found = []
+        for spec in specs:
+            tool = None
+            tokens = spec.get("tokens") or []
+            if len(tokens) == 1:
+                entities = self._find(tokens[0])
+                if entities and _short_type(entities[0]) == "BRepBody":
+                    tool = _try(lambda: manager.copy(entities[0]))
+            if tool is None:
+                x0, y0, z0, x1, y1, z1 = [v / MM for v in spec["box_mm"]]
+                box = adsk.core.OrientedBoundingBox3D.create(
+                    adsk.core.Point3D.create((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2),
+                    adsk.core.Vector3D.create(1, 0, 0), adsk.core.Vector3D.create(0, 1, 0), x1 - x0, y1 - y0, z1 - z0)
+                tool = _try(lambda: manager.createBox(box))
+            exempt = set(spec.get("exempt", []))
+            for body in bodies:
+                token = body.entityToken
+                if token in exempt:
+                    continue
+                volume = None
+                if tool is not None:
+                    target = _try(lambda body=body: manager.copy(body))
+                    if target is not None and _try(lambda: manager.booleanOperation(
+                            target, tool, adsk.fusion.BooleanTypes.IntersectionBooleanType)):
+                        volume = _try(lambda: target.volume * MM**3)
+                if volume is None:  # fall back to a bounding-box test
+                    hits = keepout_intrusions_by_box([spec], [{"token": token, "name": body.name, "bbox_mm": _bbox(body)}])
+                    found.extend(hits)
+                elif volume > 1e-6:
+                    found.append({"id": spec["id"], "body_token": token, "body_name": body.name,
+                                  "volume_mm3": round(volume, 4), "method": "solid intersection"})
+        return found
+
+    # ------------------------------------------------------------ documents
+
+    def start_revision(self) -> Dict[str, Any]:
+        """Save a copy and continue in it. The original is left exactly as it was."""
+        status = self.status()
+        if status.get("is_working_copy"):
+            return {"document": status["document"], "original": status.get("original"), "is_working_copy": True,
+                    "note": "Already working in a copy."}
+        document = self._app.activeDocument
+        if not _try(lambda: document.isSaved, False) or _try(lambda: document.dataFile) is None:
+            raise AdapterError("unsaved", "Save this design to a Fusion project first, so a copy can be made of it.")
+        if _try(lambda: document.isModified, False):
+            _try(lambda: document.save("Saved by Claude CAD before making a working copy"))
+        base = re.sub(r"\s+v\d+$", "", document.name)
+        name = f"{base} (Claude rev {time.strftime('%m%d-%H%M')})"
+        try:
+            document.saveAs(name, document.dataFile.parentFolder, "Claude CAD working copy", "")
+        except Exception:  # noqa: BLE001
+            raise AdapterError("copy_failed", "Fusion could not save a working copy of this design.") from None
+        active = self._app.activeDocument
+        if name not in _try(lambda: active.name, ""):
+            # Never mark the original as a copy: that would let edits through on it.
+            raise AdapterError("copy_failed", "The copy was saved but Fusion did not switch to it. Open it, then try again.")
+        self._design().rootComponent.attributes.add(
+            GROUP, COPY_ATTR, json.dumps({"original": base, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}))
+        return {"document": active.name, "original": base, "is_working_copy": True}
+
+    def export_step(self, path: str) -> Dict[str, Any]:
+        real = _under_state_dir(path)
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        design = self._design()
+        manager = design.exportManager
+        if not manager.execute(manager.createSTEPExportOptions(real, design.rootComponent)):
+            raise AdapterError("export_failed", "Fusion could not export a STEP file.")
+        return {"path": real}
+
+    def import_step(self, path: str, name: str) -> Dict[str, Any]:
+        if not self.status().get("is_working_copy"):
+            raise AdapterError("not_a_copy", "Geometry is only added to a working copy, never the original.")
+        if not path.lower().endswith((".step", ".stp")) or not os.path.isfile(path):
+            raise AdapterError("bad_path", "That is not a STEP file on this machine.")
+        before = {b.entityToken for b in self._solid_bodies()}
+        manager = self._app.importManager
+        try:
+            manager.importToTarget(manager.createSTEPImportOptions(path), self._design().rootComponent)
+        except Exception:  # noqa: BLE001
+            raise AdapterError("import_failed", "Fusion could not import that STEP file.") from None
+        tokens = [b.entityToken for b in self._solid_bodies() if b.entityToken not in before]
+        return {"tokens": tokens, "name": name}
+
+    def insert_reference_box(self, name: str, size_mm: List[float]) -> Dict[str, Any]:
+        """A translucent block the size of the accessory, with its minimum corner at the origin."""
+        if not self.status().get("is_working_copy"):
+            raise AdapterError("not_a_copy", "Geometry is only added to a working copy, never the original.")
+        design = self._design()
+        length, width, height = [float(v) / MM for v in size_mm]
+        box = adsk.core.OrientedBoundingBox3D.create(
+            adsk.core.Point3D.create(length / 2, width / 2, height / 2),
+            adsk.core.Vector3D.create(1, 0, 0), adsk.core.Vector3D.create(0, 1, 0), length, width, height)
+        solid = adsk.fusion.TemporaryBRepManager.get().createBox(box)
+        occurrence = design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+        component = occurrence.component
+        component.name = name
+        if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
+            base = component.features.baseFeatures.add()
+            base.startEdit()
+            body = component.bRepBodies.add(solid, base)
+            base.finishEdit()
+        else:
+            body = component.bRepBodies.add(solid)
+        body.name = name
+        _try(lambda: setattr(body, "opacity", 0.45))
+        return {"tokens": [body.entityToken], "name": name}
+
+    def sketch_brief(self, token: str) -> Dict[str, Any]:
+        entities = self._find(token)
+        if not entities or _short_type(entities[0]) != "Sketch":
+            raise AdapterError("not_found", "That is not a sketch. Select the sketch in the browser.")
+        sketch = entities[0]
+        curves = []
+        for curve in sketch.sketchCurves:
+            entry = {"token": curve.entityToken, "type": _short_type(curve),
+                     "length_mm": round(_try(lambda curve=curve: curve.length, 0.0) * MM, 4),
+                     "construction": bool(_try(lambda curve=curve: curve.isConstruction, False)),
+                     "bbox_mm": _bbox(curve)}
+            radius = _try(lambda curve=curve: curve.radius)
+            if radius:
+                entry["radius_mm"] = round(radius * MM, 4)
+            curves.append(entry)
+        dimensions = []
+        for dimension in sketch.sketchDimensions:
+            parameter = _try(lambda dimension=dimension: dimension.parameter)
+            if parameter:
+                dimensions.append({"token": _try(lambda dimension=dimension: dimension.entityToken), "name": parameter.name,
+                                   "expression": parameter.expression})
+        return {"token": token, "name": sketch.name, "curves": curves, "dimensions": dimensions,
+                "profile_count": _try(lambda: sketch.profiles.count, 0),
+                "fully_constrained": _try(lambda: sketch.isFullyConstrained), "bbox_mm": _bbox(sketch)}
+
+    # ------------------------------------------------------------ display
+
+    def _clear_overlay(self) -> None:
+        for group in self._overlay_groups:
+            _try(lambda group=group: group.deleteMe())
+        self._overlay_groups = []
+
+    def set_overlay(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Colour geometry with custom graphics. Nothing in the design itself is changed."""
+        self._clear_overlay()
+        if not items:
+            _try(lambda: self._app.activeViewport.refresh())
+            return {"drawn": 0}
+        group = self._design().rootComponent.customGraphicsGroups.add()
+        self._overlay_groups.append(group)
+        manager = adsk.fusion.TemporaryBRepManager.get()
+        drawn = 0
+        for item in items:
+            red, green, blue = item["rgb"]
+            alpha = int(255 * float(item.get("opacity", 0.6)))
+            effect = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(red, green, blue, alpha))
+            for token in item.get("tokens", []):
+                for entity in self._find(token)[:1]:
+                    kind = _short_type(entity)
+                    graphic = None
+                    if kind in ("BRepFace", "BRepBody"):
+                        copy = _try(lambda entity=entity: manager.copy(entity))
+                        graphic = _try(lambda: group.addBRepBody(copy)) if copy else None
+                    elif kind == "BRepEdge":
+                        graphic = _try(lambda entity=entity: group.addCurve(entity.geometry))
+                    elif kind.startswith("Sketch") and hasattr(entity, "worldGeometry"):
+                        graphic = _try(lambda entity=entity: group.addCurve(entity.worldGeometry))
+                    if graphic is None:
+                        continue
+                    _try(lambda: setattr(graphic, "color", effect))
+                    _try(lambda: setattr(graphic, "weight", 3))
+                    _try(lambda: setattr(graphic, "depthPriority", 1))
+                    drawn += 1
+        _try(lambda: self._app.activeViewport.refresh())
+        return {"drawn": drawn}
+
+    def show_stress_map(self, path: str) -> Dict[str, Any]:
+        """Experimental: draw FEA von Mises stress as a coloured surface over the model."""
+        real = _under_state_dir(path)
+        try:
+            with open(real, encoding="utf-8") as handle:
+                data = json.load(handle)
+            nodes, stress = data["nodes"], data["von_mises"]
+            top = max(stress) or 1.0
+            coords, colours = [], []
+            for (x, y, z), value in zip(nodes, stress):
+                coords.extend([x / MM, y / MM, z / MM])
+                t = max(0.0, min(1.0, value / top))
+                colours.extend([int(255 * min(1, 2 * t)), int(255 * min(1, 2 * (1 - t))), 0, 255])  # green -> yellow -> red
+            points = adsk.fusion.CustomGraphicsCoordinates.create(coords)
+            points.colors = colours
+            group = self._design().rootComponent.customGraphicsGroups.add()
+            self._overlay_groups.append(group)
+            mesh = group.addMesh(points, [i for tri in data["triangles"] for i in tri], [], [])
+            mesh.color = adsk.fusion.CustomGraphicsVertexColorEffect.create()
+            _try(lambda: setattr(mesh, "depthPriority", 2))
+            _try(lambda: self._app.activeViewport.refresh())
+            return {"shown": True, "max_von_mises_mpa": top}
+        except AdapterError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return {"shown": False, "reason": f"Could not draw the stress map ({type(exc).__name__})."}
+
+    def notify_panel(self, event: str) -> Dict[str, Any]:
+        if self._notify:
+            _try(lambda: self._notify(str(event)))
+        return {"ok": True}
 
 
 class _JobHandler(adsk.core.CustomEventHandler):
@@ -157,12 +634,12 @@ class _JobHandler(adsk.core.CustomEventHandler):
 
 
 class MainThreadRunner:
-    """Runs bridge requests on Fusion's main thread."""
+    """Runs bridge requests on Fusion's main thread. Only adapter methods are reachable."""
 
-    def __init__(self, app: adsk.core.Application, event_id: str, methods: Dict[str, Callable]):
+    def __init__(self, app: adsk.core.Application, event_id: str, host: FusionHost):
         self._app = app
         self._event_id = event_id
-        self._methods = methods
+        self._host = host
         self._jobs: Dict[str, dict] = {}
         self._lock = threading.Lock()
         self._event = app.registerCustomEvent(event_id)
@@ -170,15 +647,12 @@ class MainThreadRunner:
         self._event.add(self._handler)
 
     def close(self) -> None:
-        try:
-            self._event.remove(self._handler)
-        except Exception:  # noqa: BLE001
-            pass
+        _try(lambda: self._event.remove(self._handler))
         self._app.unregisterCustomEvent(self._event_id)
 
     def dispatch(self, method: str, params: dict) -> Any:
         """Called from a socket thread."""
-        if method not in self._methods:
+        if method not in ADAPTER_METHODS:
             raise BridgeError("unknown_method", "Unknown method.")
         job_id = uuid.uuid4().hex
         job = {"method": method, "params": params, "done": threading.Event()}
@@ -186,10 +660,8 @@ class MainThreadRunner:
             self._jobs[job_id] = job
         try:
             self._app.fireCustomEvent(self._event_id, job_id)
-            if not job["done"].wait(MAIN_THREAD_TIMEOUT_S):
-                raise BridgeError(
-                    "timeout", "Fusion did not respond in time (it may be busy in a command)."
-                )
+            if not job["done"].wait(SLOW_TIMEOUT_S.get(method, DEFAULT_TIMEOUT_S)):
+                raise BridgeError("timeout", "Fusion did not respond in time (it may be busy in a command).")
         finally:
             with self._lock:
                 self._jobs.pop(job_id, None)
@@ -204,9 +676,11 @@ class MainThreadRunner:
         if job is None:
             return
         try:
-            job["result"] = self._methods[job["method"]](job["params"])
-        except BridgeError as exc:
-            job["error"] = exc
+            job["result"] = getattr(self._host, job["method"])(**job["params"])
+        except AdapterError as exc:
+            job["error"] = BridgeError(exc.code, exc.message)
+        except TypeError:
+            job["error"] = BridgeError("bad_request", "Wrong parameters for that method.")
         except Exception as exc:  # noqa: BLE001
             job["error"] = BridgeError("internal", f"{type(exc).__name__} in Fusion handler.")
         finally:

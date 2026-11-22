@@ -1,0 +1,102 @@
+"""The add-in's start/stop wiring, run against a stand-in for Fusion's API.
+
+This cannot show that the Fusion API calls are right (only Fusion can), but it
+does catch import errors, bad wiring and anything that would stop the add-in
+loading at all.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from claude_cad_core import paths
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class _Meta(type):
+    def __getattr__(cls, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return MagicMock(name=f"{cls.__name__}.{name}")
+
+
+def _stub_module(name: str) -> types.ModuleType:
+    module = types.ModuleType(name)
+    cache: dict = {}
+
+    def getattr_(attr):
+        if attr.startswith("__"):
+            raise AttributeError(attr)
+        return cache.setdefault(attr, _Meta(attr, (), {}))
+
+    module.__getattr__ = getattr_  # type: ignore[attr-defined]
+    return module
+
+
+@pytest.fixture
+def addin(tmp_path, monkeypatch):
+    monkeypatch.setenv(paths.STATE_DIR_ENV, str(tmp_path))
+    adsk = _stub_module("adsk")
+    adsk.core, adsk.fusion = _stub_module("adsk.core"), _stub_module("adsk.fusion")
+    for name, module in (("adsk", adsk), ("adsk.core", adsk.core), ("adsk.fusion", adsk.fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+    app = MagicMock(name="app")
+    app.userInterface.palettes.itemById.return_value = None
+    app.userInterface.commandDefinitions.itemById.return_value = None
+    adsk.core.Application.get = MagicMock(return_value=app)
+
+    folder = ROOT / "addin" / "ClaudeCAD"
+    spec = importlib.util.spec_from_file_location("ClaudeCAD", folder / "ClaudeCAD.py", submodule_search_locations=[str(folder)])
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "ClaudeCAD", module)
+    spec.loader.exec_module(module)
+    yield module, app
+    for name in [n for n in sys.modules if n.startswith("ClaudeCAD")]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+
+def test_addin_starts_the_bridge_and_stops_cleanly(addin, tmp_path):
+    module, app = addin
+    module.run(None)
+    app.userInterface.messageBox.assert_not_called()  # no start-up error was reported
+    assert module._bridge.running
+    assert (tmp_path / paths.BRIDGE_FILE_NAME).exists()
+    app.registerCustomEvent.assert_called_once_with(module.EVENT_ID)
+
+    from ClaudeCAD.lib.bridge import BridgeError
+    with pytest.raises(BridgeError) as excinfo:
+        module._runner.dispatch("_design", {})  # private methods are not reachable over the bridge
+    assert excinfo.value.code == "unknown_method"
+
+    module.stop(None)
+    app.userInterface.messageBox.assert_not_called()
+    assert module._bridge is None and not (tmp_path / paths.BRIDGE_FILE_NAME).exists()
+
+
+def test_host_implements_the_adapter_contract(addin):
+    from ClaudeCAD.lib import fusion_host
+    from claude_cad_core.adapter import ADAPTER_METHODS
+    from claude_cad_core.adapters.memory import MemoryAdapter
+    import inspect
+
+    for name in ADAPTER_METHODS:
+        mine = list(inspect.signature(getattr(fusion_host.FusionHost, name)).parameters)
+        reference = list(inspect.signature(getattr(MemoryAdapter, name)).parameters)
+        assert mine == reference, f"{name}: parameter names must match the reference adapter"
+
+
+def test_addin_only_writes_exports_inside_its_state_folder(addin, tmp_path):
+    from ClaudeCAD.lib import fusion_host
+    from claude_cad_core.adapter import AdapterError
+
+    assert fusion_host._under_state_dir(str(tmp_path / "fea" / "x.step")).endswith("x.step")
+    for bad in ("/etc/passwd", str(tmp_path / ".." / "elsewhere.step"), str(tmp_path) + "-other/x.step"):
+        with pytest.raises(AdapterError):
+            fusion_host._under_state_dir(bad)

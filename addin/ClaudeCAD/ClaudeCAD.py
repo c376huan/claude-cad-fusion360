@@ -1,24 +1,35 @@
-"""Claude CAD add-in for Autodesk Fusion (Milestone 1: foundation).
+"""Claude CAD add-in for Autodesk Fusion.
 
-- Starts the local bridge that the Claude CAD MCP server connects to.
-- Adds a "Claude CAD" button that opens a basic panel: pin the current
-  selection, then hover a pinned item to highlight it in the model.
+- Runs the local bridge that the Claude CAD MCP server connects to.
+- Adds a "Claude CAD" button that opens the panel: notes, regions, locks,
+  accessories, hardware profile and review.
 
-No AI or network calls are made from here. The bridge listens on 127.0.0.1
-only.
+The panel acts as the TPM. No AI or network calls are made from here; the
+bridge listens on 127.0.0.1 only.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 import traceback
 
 import adsk.core
 import adsk.fusion
 
-from .lib.bridge import BridgeError, BridgeServer
-from .lib.fusion_host import FusionHost, MainThreadRunner
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# The shared core: bundled in ./vendor when installed, or straight from the repo.
+for _candidate in (os.path.join(_HERE, "vendor"), os.path.normpath(os.path.join(_HERE, "..", "..", "core"))):
+    if os.path.isdir(os.path.join(_candidate, "claude_cad_core")) and _candidate not in sys.path:
+        sys.path.insert(0, _candidate)
+
+from claude_cad_core.adapter import AdapterError  # noqa: E402
+from claude_cad_core.panel import PanelApi  # noqa: E402
+from claude_cad_core.workspace import Workspace, WorkspaceError  # noqa: E402
+
+from .lib.bridge import BridgeServer  # noqa: E402
+from .lib.fusion_host import FusionHost, MainThreadRunner  # noqa: E402
 
 CMD_ID = "claudeCadShowPanel"
 PALETTE_ID = "claudeCadPanel"
@@ -31,12 +42,18 @@ _ui = None
 _bridge = None
 _runner = None
 _host = None
+_api = None
 _handlers = []  # keeps event handlers alive
 
 
-def _palette_url() -> str:
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "palette", "panel.html")
-    return path.replace("\\", "/")
+def _palette():
+    return _ui.palettes.itemById(PALETTE_ID) if _ui else None
+
+
+def _send_to_panel(event: str, data: dict = None) -> None:
+    palette = _palette()
+    if palette and palette.isVisible:
+        palette.sendInfoToHTML(event, json.dumps(data or {}))
 
 
 class _PaletteIncoming(adsk.core.HTMLEventHandler):
@@ -45,21 +62,41 @@ class _PaletteIncoming(adsk.core.HTMLEventHandler):
     def notify(self, args):
         html_args = adsk.core.HTMLEventArgs.cast(args)
         try:
-            params = json.loads(html_args.data) if html_args.data else {}
-            if not isinstance(params, dict):
-                params = {}
-            action = html_args.action
-            if action == "status":
+            payload = json.loads(html_args.data) if html_args.data else {}
+            if html_args.action == "status":
                 result = {"bridge_running": bool(_bridge and _bridge.running)}
-            elif action in ("get_selection", "highlight", "clear_highlight"):
-                result = _host.methods()[action](params)
+            elif html_args.action == "call":
+                result = _api.call(payload.get("method"), payload.get("args") or {})
             else:
-                raise BridgeError("unknown_action", "Unknown panel action.")
+                raise WorkspaceError("unknown_action", "Unknown panel action.")
             html_args.returnData = json.dumps({"ok": True, "result": result})
-        except BridgeError as exc:
+        except (WorkspaceError, AdapterError) as exc:
             html_args.returnData = json.dumps({"ok": False, "error": exc.message})
+        except Exception as exc:  # noqa: BLE001
+            html_args.returnData = json.dumps({"ok": False, "error": f"Add-in error ({type(exc).__name__})."})
+
+
+class _SelectionChanged(adsk.core.ActiveSelectionEventHandler):
+    """Model -> panel: tell the panel what is selected so it can highlight matching entries."""
+
+    def notify(self, args):
+        try:
+            tokens = []
+            for selection in args.currentSelection:
+                token = getattr(selection.entity, "entityToken", None)
+                if token:
+                    tokens.append(token)
+            _send_to_panel("selection", {"tokens": tokens})
         except Exception:  # noqa: BLE001
-            html_args.returnData = json.dumps({"ok": False, "error": "Add-in error."})
+            pass
+
+
+class _DocumentActivated(adsk.core.DocumentEventHandler):
+    def notify(self, args):
+        try:
+            _send_to_panel("refresh")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class _ShowPanelCreated(adsk.core.CommandCreatedEventHandler):
@@ -71,11 +108,10 @@ class _ShowPanelCreated(adsk.core.CommandCreatedEventHandler):
 
 
 def _show_palette() -> None:
-    palette = _ui.palettes.itemById(PALETTE_ID)
+    palette = _palette()
     if palette is None:
-        palette = _ui.palettes.add(
-            PALETTE_ID, "Claude CAD", _palette_url(), True, True, True, 320, 480, True
-        )
+        url = os.path.join(_HERE, "palette", "panel.html").replace("\\", "/")
+        palette = _ui.palettes.add(PALETTE_ID, "Claude CAD", url, True, True, True, 360, 640, True)
         palette.dockingState = adsk.core.PaletteDockingStates.PaletteDockStateRight
         incoming = _PaletteIncoming()
         palette.incomingFromHTML.add(incoming)
@@ -84,21 +120,28 @@ def _show_palette() -> None:
 
 
 def run(context):
-    global _app, _ui, _bridge, _runner, _host
+    global _app, _ui, _bridge, _runner, _host, _api
     try:
         _app = adsk.core.Application.get()
         _ui = _app.userInterface
 
-        _host = FusionHost(_app)
-        _runner = MainThreadRunner(_app, EVENT_ID, _host.methods())
+        _host = FusionHost(_app, notify=_send_to_panel)
+        _api = PanelApi(Workspace(_host))
+        _runner = MainThreadRunner(_app, EVENT_ID, _host)
         _bridge = BridgeServer(_runner.dispatch)
         _bridge.start()
 
+        for event, handler in ((_ui.activeSelectionChanged, _SelectionChanged()),
+                               (_app.documentActivated, _DocumentActivated())):
+            try:
+                event.add(handler)
+                _handlers.append((event, handler))
+            except Exception:  # noqa: BLE001 - the panel still works without live selection sync
+                pass
+
         definition = _ui.commandDefinitions.itemById(CMD_ID)
         if definition is None:
-            definition = _ui.commandDefinitions.addButtonDefinition(
-                CMD_ID, "Claude CAD", "Open the Claude CAD panel.", ""
-            )
+            definition = _ui.commandDefinitions.addButtonDefinition(CMD_ID, "Claude CAD", "Open the Claude CAD panel.", "")
         created = _ShowPanelCreated()
         definition.commandCreated.add(created)
         _handlers.append(created)
@@ -112,7 +155,7 @@ def run(context):
 
 
 def stop(context):
-    global _bridge, _runner, _host
+    global _bridge, _runner, _host, _api
     try:
         if _bridge:
             _bridge.stop()
@@ -120,9 +163,21 @@ def stop(context):
         if _runner:
             _runner.close()
             _runner = None
+        for item in _handlers:
+            if isinstance(item, tuple):
+                try:
+                    item[0].remove(item[1])
+                except Exception:  # noqa: BLE001
+                    pass
+        if _host:
+            try:
+                _host.set_overlay([])
+            except Exception:  # noqa: BLE001
+                pass
         _host = None
+        _api = None
         if _ui:
-            palette = _ui.palettes.itemById(PALETTE_ID)
+            palette = _palette()
             if palette:
                 palette.deleteMe()
             panel = _ui.workspaces.itemById(WORKSPACE_ID).toolbarPanels.itemById(PANEL_ID)
