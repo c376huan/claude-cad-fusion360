@@ -1,0 +1,35 @@
+{
+ "name": "Bambu Lab A1 Mini · 0.4 mm nozzle · PLA",
+ "process": "fdm",
+ "printer": "Bambu Lab A1 Mini",
+ "nozzle_mm": 0.4,
+ "material": "PLA",
+ "build_volume_mm": [
+  180,
+  180,
+  180
+ ],
+ "fits": {
+  "clearance": {
+   "offset_mm": 0.2,
+   "calibrated": false
+  },
+  "slip": {
+   "offset_mm": 0.15,
+   "calibrated": false
+  },
+  "press": {
+   "offset_mm": -0.05,
+   "calibrated": false
+  },
+  "heat_set": {
+   "offset_mm": null,
+   "calibrated": false,
+   "note": "per insert manufacturer"
+  }
+ },
+ "min_wall_mm": 1.2,
+ "max_overhang_deg": 45,
+ "elephant_foot_mm": null,
+ "notes": "Fit offsets are placeholders until a calibration print replaces them."
+}
