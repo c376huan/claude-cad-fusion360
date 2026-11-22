@@ -4,117 +4,494 @@
 <meta charset="utf-8">
 <title>Claude CAD</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 13px/1.4 -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 12px; }
-  h1 { font-size: 14px; margin: 0 0 4px; }
-  #status { font-size: 12px; opacity: 0.75; margin-bottom: 12px; }
-  button { font: inherit; padding: 6px 10px; margin: 0 6px 8px 0; cursor: pointer; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li { border: 1px solid rgba(128,128,128,0.4); border-radius: 6px; padding: 6px 8px;
-       margin-bottom: 6px; cursor: default; }
-  li:hover, li:focus { outline: 2px solid #3b82f6; }
-  .type { font-weight: 600; }
-  .meta { font-size: 12px; opacity: 0.75; overflow-wrap: anywhere; }
-  #empty, #error { font-size: 12px; opacity: 0.75; }
-  #error { color: #dc2626; opacity: 1; }
+  :root { color-scheme: light dark; --line: rgba(128,128,128,.35); --dim: rgba(128,128,128,.9); --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { font: 12.5px/1.4 -apple-system, "Segoe UI", sans-serif; margin: 0; }
+  header { padding: 8px 10px 0; position: sticky; top: 0; background: Canvas; z-index: 2; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 13px; margin: 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  h2 { font-size: 12px; margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); }
+  .badge { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); }
+  .badge.ok { color: #15803d; border-color: #15803d; } .badge.warn { color: #b45309; border-color: #b45309; }
+  .badge.bad { color: #b91c1c; border-color: #b91c1c; }
+  #statusline, .dim { color: var(--dim); font-size: 11.5px; }
+  nav { display: flex; gap: 2px; margin-top: 6px; overflow-x: auto; }
+  nav button { border: 0; background: none; padding: 5px 7px; border-bottom: 2px solid transparent; font: inherit; cursor: pointer; white-space: nowrap; color: inherit; }
+  nav button.on { border-bottom-color: var(--accent); font-weight: 600; }
+  main { padding: 4px 10px 30px; }
+  button, select, input, textarea { font: inherit; }
+  button.act { padding: 3px 8px; margin: 2px 4px 2px 0; cursor: pointer; border: 1px solid var(--line); border-radius: 5px; background: none; color: inherit; }
+  button.act:hover { border-color: var(--accent); } button.act.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.act.danger { color: #b91c1c; }
+  input[type=text], input[type=number], textarea, select { width: 100%; padding: 4px 6px; margin: 2px 0; border: 1px solid var(--line); border-radius: 5px; background: Canvas; color: inherit; }
+  textarea { resize: vertical; min-height: 44px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; } .row > * { flex: 1 1 60px; } .row > button, .row > label { flex: 0 0 auto; }
+  .card { border: 1px solid var(--line); border-left-width: 4px; border-radius: 6px; padding: 6px 8px; margin: 6px 0; overflow-wrap: anywhere; }
+  .card:hover { border-color: var(--accent); } .card.hit { outline: 2px solid var(--accent); }
+  .card.suggested { border-style: dashed; opacity: .85; } .card.resolved, .card.closed { opacity: .5; }
+  .title { font-weight: 600; } .parse { margin: 3px 0 0 4px; }
+  #error { color: #b91c1c; margin: 6px 0; } #tip { margin: 4px 0; min-height: 16px; }
+  table { width: 100%; border-collapse: collapse; } td, th { text-align: left; padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .hide { display: none; }
 </style>
 </head>
 <body>
-  <h1>Claude CAD</h1>
-  <div id="status">Bridge: checking…</div>
-
-  <button id="pin">Pin current selection</button>
-  <button id="clear">Clear list</button>
+<header>
+  <h1>Claude CAD <span id="doc" class="dim"></span> <span id="copy" class="badge"></span> <span id="bridge" class="badge"></span></h1>
+  <div id="statusline"></div>
+  <nav id="tabs"></nav>
+</header>
+<main>
   <div id="error" role="alert"></div>
-
-  <ul id="items"></ul>
-  <div id="empty">Select geometry in the model, then pin it. Hover a pinned item to highlight it.</div>
-
+  <div id="tip" class="dim"></div>
+  <div id="view"></div>
+</main>
 <script>
 (function () {
-  var itemsEl = document.getElementById('items');
-  var emptyEl = document.getElementById('empty');
-  var errorEl = document.getElementById('error');
-  var statusEl = document.getElementById('status');
-  var pinned = [];
+  'use strict';
+  var TABS = ['Brief', 'Regions', 'Locks', 'Parts', 'Profile', 'Review'];
+  var tab = 'Brief', S = null, selected = [], part = null, partList = null, asked = null, coupon = null;
+  var view = document.getElementById('view'), errorEl = document.getElementById('error'), tipEl = document.getElementById('tip');
 
-  function send(action, params) {
-    if (!window.adsk || !adsk.fusionSendData) {
-      return Promise.reject(new Error('Not running inside Fusion.'));
-    }
-    return adsk.fusionSendData(action, JSON.stringify(params || {})).then(function (raw) {
+  // ---------- plumbing
+  function call(method, args) {
+    if (!window.adsk || !adsk.fusionSendData) return Promise.reject(new Error('Not running inside Fusion.'));
+    return adsk.fusionSendData('call', JSON.stringify({ method: method, args: args || {} })).then(function (raw) {
       var reply = JSON.parse(raw || '{}');
-      if (!reply.ok) { throw new Error(reply.error || 'Add-in error.'); }
+      if (!reply.ok) throw new Error(reply.error || 'Add-in error.');
       return reply.result;
     });
   }
-
-  function showError(err) { errorEl.textContent = err ? String(err.message || err) : ''; }
-
-  function describe(item) {
-    var parts = [];
-    if (item.name) parts.push(item.name);
-    if (item.body) parts.push('body: ' + item.body);
-    if (item.component) parts.push('component: ' + item.component);
-    if (item.geometry) parts.push(item.geometry);
-    if (item.area_cm2 != null) parts.push((item.area_cm2 * 100).toFixed(2) + ' mm²');
-    if (item.length_cm != null) parts.push((item.length_cm * 10).toFixed(3) + ' mm');
-    return parts.join(' · ');
+  function fail(err) { errorEl.textContent = err ? String(err.message || err) : ''; }
+  function act(method, args, after) {
+    return call(method, args).then(function (r) { fail(); if (after) after(r); return load(); }, fail);
   }
+  // Text from the CAD file is only ever inserted as text nodes, never as HTML.
+  function h(tag, attrs) {
+    var el = document.createElement(tag), i, child;
+    for (var k in (attrs || {})) {
+      if (k === 'on') { for (var ev in attrs.on) el.addEventListener(ev, attrs.on[ev]); }
+      else if (k === 'class') el.className = attrs[k];
+      else if (attrs[k] !== null && attrs[k] !== undefined && attrs[k] !== false) el.setAttribute(k, attrs[k]);
+    }
+    for (i = 2; i < arguments.length; i++) {
+      child = arguments[i];
+      if (child === null || child === undefined || child === false) continue;
+      if (Array.isArray(child)) child.forEach(function (c) { if (c) el.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+      else el.appendChild(typeof child === 'object' ? child : document.createTextNode(String(child)));
+    }
+    return el;
+  }
+  function btn(label, fn, cls) { return h('button', { class: 'act ' + (cls || ''), on: { click: fn } }, label); }
+  function field(placeholder, type, value) { return h('input', { type: type || 'text', placeholder: placeholder, value: value === undefined ? null : value }); }
+  function hover(el, tokens) {
+    if (!tokens || !tokens.length) return el;
+    el.dataset.tokens = tokens.join(' ');
+    el.addEventListener('mouseenter', function () { call('highlight', { tokens: tokens }).catch(function () {}); });
+    el.addEventListener('mouseleave', function () { call('clear_highlight').catch(function () {}); });
+    return el;
+  }
+  function rgb(c) { return 'rgb(' + c.join(',') + ')'; }
+  function kind(type) { return (S.colors.kinds[type] || S.colors.review[type] || S.colors.note); }
+  function where(rec) {
+    var parts = (rec.entities || []).map(function (e) { return (e.name || e.type || '') + (e.body ? ' on ' + e.body : ''); });
+    return parts.length ? parts.slice(0, 3).join(', ') + (parts.length > 3 ? ' +' + (parts.length - 3) : '') : 'whole design';
+  }
+  function card(rec, colour, cls) {
+    var el = h('div', { class: 'card ' + (cls || rec.status || '') });
+    el.style.borderLeftColor = rgb(colour);
+    return hover(el, rec.tokens);
+  }
+  function section(title) { return h('h2', null, title); }
+  function empty(text) { return h('div', { class: 'dim' }, text); }
 
-  // Names come from the CAD file, so they are only ever set as text, never as HTML.
-  function render() {
-    itemsEl.textContent = '';
-    pinned.forEach(function (item) {
-      var li = document.createElement('li');
-      li.tabIndex = 0;
-      var type = document.createElement('div');
-      type.className = 'type';
-      type.textContent = item.type || 'Entity';
-      var meta = document.createElement('div');
-      meta.className = 'meta';
-      meta.textContent = describe(item);
-      li.appendChild(type);
-      li.appendChild(meta);
-      var on = function () { send('highlight', { tokens: [item.token] }).then(function () { showError(); }, showError); };
-      var off = function () { send('clear_highlight').catch(showError); };
-      li.addEventListener('mouseenter', on);
-      li.addEventListener('mouseleave', off);
-      li.addEventListener('focus', on);
-      li.addEventListener('blur', off);
-      itemsEl.appendChild(li);
+  // ---------- Brief
+  function parseRow(p) {
+    var k = kind(p.type), type = h('select', null, Object.keys(S.colors.kinds).map(function (t) {
+      return h('option', { value: t, selected: t === p.type ? 'selected' : null }, S.colors.kinds[t].icon + ' ' + S.colors.kinds[t].label);
+    }));
+    type.style.width = 'auto';
+    type.addEventListener('change', function () { act('correct', { id: p.id, fields: { type: type.value } }); });
+    return h('div', { class: 'parse' }, k.icon + ' ', h('b', null, p.text || k.label),
+      p.accessory ? ' · ' + p.accessory : '', p.fit_class ? ' · ' + p.fit_class + ' fit' : '',
+      ' ', h('span', { class: 'badge ' + (p.status === 'confirmed' ? 'ok' : 'warn') }, p.status), h('br'),
+      p.status === 'suggested' ? btn('✓ Correct', function () { act('confirm', { id: p.id }); }) : null,
+      p.status !== 'resolved' ? btn('Done', function () { act('resolve', { id: p.id, note: 'closed by TPM' }); }) : null,
+      btn('✗ Wrong', function () { act('reject', { id: p.id }); }), type);
+  }
+  function brief() {
+    var text = h('textarea', { placeholder: 'Write a note about what you have selected, in plain words…' });
+    var param = h('select', null, h('option', { value: '' }, 'Rule on a parameter…'));
+    call('parameters').then(function (ps) { ps.forEach(function (p) { param.appendChild(h('option', { value: p.name }, p.name + ' = ' + p.expression)); }); }, function () {});
+    var out = [
+      section('Add to the brief'), text,
+      h('div', null,
+        btn('Note on selection', function () { act('add_note', { text: text.value }); }, 'primary'),
+        btn('Measure (select 2)', function () { act('measure', { text: text.value }); }),
+        btn('Whole-design note', function () { act('add_note', { text: text.value, whole: true }); })),
+      h('div', { class: 'row' }, param, btn('Add rule', function () { act('add_parameter_rule', { parameter: param.value, text: text.value }); })),
+      section('Ask Claude'),
+      h('div', null, ['label', 'check', 'review'].map(function (k) {
+        return btn({ label: 'Label this part', check: 'Check annotations', review: 'Review changes' }[k], function () {
+          call('ask_claude', { kind: k, note: text.value }).then(function (r) { asked = r; fail(); load(); }, fail);
+        });
+      }))
+    ];
+    if (asked) {
+      var box = h('textarea', { readonly: 'readonly' }); box.value = asked.prompt;
+      out.push(h('div', { class: 'dim' }, 'Queued. In Claude, say “check the Claude CAD inbox”, or paste this:'), box,
+        btn('Copy', function () { box.select(); try { document.execCommand('copy'); } catch (e) {} }));
+    }
+    if (S.inbox_unread) out.push(h('div', { class: 'dim' }, S.inbox_unread + ' request(s) waiting for Claude.'));
+
+    out.push(section('Notes (' + S.annotations.length + ')'));
+    if (!S.annotations.length) out.push(empty('Select geometry in the model and write a note. One colour for all your notes; Claude adds the meaning.'));
+    S.annotations.forEach(function (a) {
+      var top = a.parses.length ? kind(a.parses[0].type).rgb : S.colors.note.rgb;
+      var c = card(a, top);
+      c.appendChild(h('div', { class: 'title' }, (a.author === 'claude' ? '🤖 ' : S.colors.note.icon + ' ') + a.text));
+      c.appendChild(h('div', { class: 'dim' }, where(a) + (a.rule ? ' · rule on ' + a.rule.parameter : '') +
+        (a.measure && a.measure.distance_mm != null ? ' · ' + a.measure.distance_mm + ' mm' : '')));
+      if (a.read_as) c.title = a.read_as;
+      a.parses.forEach(function (p) { c.appendChild(parseRow(p)); });
+      if (!a.parses.length && a.author !== 'claude') c.appendChild(h('div', { class: 'dim' }, 'Not read by Claude yet.'));
+      c.appendChild(h('div', null,
+        a.status !== 'resolved' ? btn('Resolve', function () { act('resolve', { id: a.id, note: '' }); }) : null,
+        btn('Delete', function () { act('delete', { id: a.id }); }, 'danger')));
+      out.push(c);
     });
-    emptyEl.style.display = pinned.length ? 'none' : '';
-  }
-
-  document.getElementById('pin').addEventListener('click', function () {
-    send('get_selection').then(function (result) {
-      showError();
-      (result.items || []).forEach(function (item) {
-        if (!item.token) return;
-        var known = pinned.some(function (p) { return p.token === item.token; });
-        if (!known) pinned.push(item);
+    [['Open tasks', S.tasks], ['Open questions', S.questions]].forEach(function (pair) {
+      out.push(section(pair[0] + ' (' + pair[1].length + ')'));
+      pair[1].forEach(function (t) {
+        var c = card(t, kind(t.severity || t.type).rgb);
+        c.appendChild(h('div', { class: 'title' }, kind(t.severity || t.type).icon + ' ' + (t.text || t.note || '')));
+        if (t.note && t.text) c.appendChild(h('div', { class: 'dim' }, 'from: ' + t.note));
+        out.push(c);
       });
-      if (!(result.items || []).length) showError('Nothing is selected in the model.');
-      render();
-    }, showError);
-  });
-
-  document.getElementById('clear').addEventListener('click', function () {
-    pinned = [];
-    showError();
-    render();
-  });
-
-  function refreshStatus() {
-    send('status').then(function (result) {
-      statusEl.textContent = 'Bridge: ' + (result.bridge_running ? 'listening (local only)' : 'stopped');
-    }, function () { statusEl.textContent = 'Bridge: unknown'; });
+    });
+    return out;
   }
 
-  window.fusionJavaScriptHandler = { handle: function () { return 'OK'; } };
-  setTimeout(refreshStatus, 300);
+  // ---------- Regions
+  function regions() {
+    var name = field('Region name, e.g. servo pocket'), role = field('Role (optional)'), fit = fitSelect('');
+    var out = [section('Group the selection'), name, h('div', { class: 'row' }, role, fit),
+      h('div', null,
+        btn('Name selection', function () { act('save_region', { fields: { name: name.value, role: role.value, fit_class: fit.value } }); }, 'primary'),
+        btn('Detect regions (rules, free)', function () { act('detect_regions'); })),
+      section('Regions (' + S.regions.length + ')')];
+    if (!S.regions.length) out.push(empty('No regions yet. Detect them, name a selection, or ask Claude to label the part.'));
+    S.regions.forEach(function (r) {
+      var c = card(r, S.colors.kinds[r.accessory ? 'interface' : 'label'].rgb);
+      c.appendChild(h('div', { class: 'title' }, (r.accessory ? '🔗 ' : '🏷 ') + r.name));
+      c.appendChild(h('div', { class: 'dim' }, [r.role, r.function, r.constraints, r.accessory, r.fit_class ? r.fit_class + ' fit' : '',
+        r.status === 'suggested' ? 'suggested by ' + (r.source || '?') + (r.confidence ? ', ' + r.confidence + ' confidence' : '') : 'confirmed']
+        .filter(Boolean).join(' · ')));
+      var rename = field('Rename…');
+      c.appendChild(h('div', { class: 'row' },
+        r.status === 'suggested' ? btn('✓ Confirm', function () { act('confirm', { id: r.id }); }) : null,
+        btn('✗ Reject', function () { act('reject', { id: r.id }); }, 'danger'), rename,
+        btn('Rename', function () { if (rename.value) act('correct', { id: r.id, fields: { name: rename.value } }); })));
+      out.push(c);
+    });
+    return out;
+  }
+  function fitSelect(value) {
+    var names = Object.keys((S.profile && S.profile.fits) || {});
+    return h('select', null, [h('option', { value: '' }, 'Fit class…')].concat(names.map(function (n) {
+      return h('option', { value: n, selected: n === value ? 'selected' : null }, n);
+    })));
+  }
+
+  // ---------- Locks
+  function locksTab() {
+    var reason = field('Why? e.g. mates with the frame'), boxIn = field('Keepout box in mm: minx,miny,minz,maxx,maxy,maxz');
+    var out = [section('Protect geometry'), reason,
+      h('div', null,
+        btn('⛔ Lock selection', function () { act('add_lock', { mode: 'lock', reason: reason.value }); }, 'primary'),
+        btn('Keep selection empty', function () { act('add_lock', { mode: 'keepout', reason: reason.value }); })),
+      h('div', { class: 'row' }, boxIn, btn('Keepout box', function () {
+        var nums = boxIn.value.split(',').map(Number);
+        if (nums.length !== 6 || nums.some(isNaN)) return fail('Enter six numbers.');
+        act('add_lock', { mode: 'keepout', reason: reason.value, box_mm: nums });
+      }))];
+    if (S.lock_approvals.length) {
+      out.push(section('Claude asks to touch locked geometry'));
+      S.lock_approvals.forEach(function (o) {
+        out.push(h('div', { class: 'card' }, h('div', { class: 'title' }, o.description),
+          btn('Approve once', function () { act('decide_override', { id: o.id, approve: true }); }),
+          btn('Deny', function () { act('decide_override', { id: o.id, approve: false }); }, 'danger')));
+      });
+    }
+    var v = S.last_verify;
+    out.push(section('Verification'), h('div', null, btn('Verify now', function () { act('verify_locks'); }),
+      v ? h('span', { class: 'badge ' + (v.ok ? 'ok' : 'bad') }, v.ok ? 'all intact' : (v.violations.length + v.keepout_intrusions.length) + ' problem(s)') : null,
+      v ? h('span', { class: 'dim' }, ' checked ' + v.time) : null));
+    (v ? v.violations : []).forEach(function (x) {
+      var c = hover(h('div', { class: 'card' }), [x.token]);
+      c.style.borderLeftColor = rgb(S.colors.kinds.lock.rgb);
+      c.appendChild(h('div', { class: 'title' }, '⛔ Locked geometry ' + x.change + ': ' + (x.reason || x.lock_id)));
+      if (x.fields.length) c.appendChild(h('div', { class: 'dim' }, 'changed: ' + x.fields.join(', ')));
+      c.appendChild(btn('Accept this change', function () { act('accept_lock_change', { id: x.lock_id }); }));
+      out.push(c);
+    });
+    (v ? v.keepout_intrusions : []).forEach(function (x) {
+      var c = hover(h('div', { class: 'card' }), [x.body_token]);
+      c.style.borderLeftColor = rgb(S.colors.kinds.lock.rgb);
+      c.appendChild(h('div', { class: 'title' }, '⛔ ' + (x.body_name || 'A body') + ' is inside a keepout: ' + (x.reason || '')));
+      c.appendChild(h('div', { class: 'dim' }, x.volume_mm3 + ' mm³ (' + x.method + ')'));
+      out.push(c);
+    });
+    out.push(section('Locks and keepouts (' + S.locks.length + ')'));
+    if (!S.locks.length) out.push(empty('Nothing is locked. Locked geometry is checked before and after every edit.'));
+    S.locks.forEach(function (l) {
+      var c = card(l, S.colors.kinds.lock.rgb);
+      c.appendChild(h('div', { class: 'title' }, '⛔ ' + (l.mode === 'keepout' ? 'Keepout: ' : 'Locked: ') + (l.reason || '(no reason given)')));
+      c.appendChild(h('div', { class: 'dim' }, (l.box_mm ? 'box ' + l.box_mm.join(', ') + ' mm' : where(l)) + ' · ' +
+        (l.status === 'suggested' ? 'suggested by Claude, enforced' : 'confirmed')));
+      c.appendChild(h('div', null, l.status === 'suggested' ? btn('✓ Confirm', function () { act('confirm', { id: l.id }); }) : null,
+        btn('Unlock', function () { act('remove_lock', { id: l.id }); }, 'danger')));
+      out.push(c);
+    });
+    return out;
+  }
+
+  // ---------- Parts (accessories)
+  function loadParts(query) { call('accessory_list', { query: query || '' }).then(function (r) { partList = r; render(); }, fail); }
+  function openPart(id) { call('accessory_get', { id: id }).then(function (r) { part = r; fail(); render(); }, fail); }
+  function partsTab() {
+    if (partList === null) { loadParts(''); return [empty('Loading…')]; }
+    var q = field('Search parts…'), newId = field('New part id, e.g. my-motor'), newName = field('Name');
+    q.addEventListener('change', function () { loadParts(q.value); });
+    var out = [section('Library'), q];
+    partList.forEach(function (p) {
+      out.push(h('div', { class: 'card', on: { click: function () { openPart(p.id); } } }, h('div', { class: 'title' }, p.name),
+        h('div', { class: 'dim' }, [p.category, p.origin, p.envelope_mm ? p.envelope_mm.join(' × ') + ' mm' : 'no size yet'].filter(Boolean).join(' · '))));
+    });
+    out.push(h('div', { class: 'row' }, newId, newName, btn('Add', function () {
+      if (newId.value) call('accessory_save', { id: newId.value, fields: { name: newName.value || newId.value } })
+        .then(function () { loadParts(''); openPart(newId.value); }, fail);
+    })));
+    if (S.accessories_in_design.length) {
+      out.push(section('In this design'));
+      S.accessories_in_design.forEach(function (r) {
+        var c = card(r, S.colors.kinds.interface.rgb);
+        c.appendChild(h('div', { class: 'title' }, '🔗 ' + r.name));
+        out.push(c);
+      });
+    }
+    if (part) out = out.concat(partDetail());
+    return out;
+  }
+  function partDetail() {
+    var out = [section(part.name), h('div', { class: 'dim' }, part.description || '')];
+    ['dimensions', 'specs'].forEach(function (group) {
+      var rows = Object.keys(part[group]).map(function (name) {
+        var v = part[group][name], u = v.use;
+        if (!u) return null;
+        return h('tr', null, h('td', null, name), h('td', null, h('b', null, u.value + ' ' + (u.unit || ''))),
+          h('td', null, u.icon + ' ' + u.source.replace('_', ' ') + (u.source_ref ? ' (' + u.source_ref + ')' : ''), h('br'),
+            h('span', { class: 'badge ' + (u.confirmed ? 'ok' : 'warn') }, u.confirmed ? 'confirmed' : 'unconfirmed'),
+            v.all.length > 1 ? h('span', { class: 'dim' }, ' ' + v.all.length + ' sources') : null),
+          h('td', null, u.confirmed ? null : btn('Approve', function () {
+            call('accessory_approve', { id: part.id, group: group, name: name }).then(function () { openPart(part.id); }, fail); }),
+            u.source === 'measured' ? null : btn('I measured this', function () {
+              call('accessory_approve', { id: part.id, group: group, name: name, as_measured: true }).then(function () { openPart(part.id); }, fail); })));
+      });
+      out.push(h('table', null, h('tr', null, h('th', null, group), h('th', null, 'in use'), h('th', null, 'source'), h('th', null, '')), rows));
+    });
+    var name = field('length / width / height / …'), value = field('value', 'number'), unit = field('unit', 'text', 'mm');
+    out.push(h('div', { class: 'dim' }, '📏 Enter your caliper measurement. A measured value overrides every other source.'),
+      h('div', { class: 'row' }, name, value, unit, btn('Save measurement', function () {
+        call('accessory_set_value', { id: part.id, group: 'dimensions', name: name.value, value: value.value, unit: unit.value, source: 'measured' })
+          .then(function () { openPart(part.id); loadParts(''); }, fail);
+      }, 'primary')));
+    if (part.keepouts.length) out.push(h('div', { class: 'dim' }, '⛔ Keepouts: ' + part.keepouts.map(function (k) { return k.name; }).join(', ')));
+    if (part.interfaces.length) out.push(h('div', { class: 'dim' }, '🔗 Interfaces: ' + part.interfaces.map(function (k) { return k.name + ' (' + k.fit_class + ')'; }).join(', ')));
+    if (part.used_in.length) out.push(h('div', { class: 'dim' }, 'Used in: ' + part.used_in.join(', ')));
+    out.push(btn('Insert into design as reference', function () { act('accessory_insert', { id: part.id }); }, 'primary'));
+    return out;
+  }
+
+  // ---------- Profile
+  function profileTab() {
+    var p = S.profile || {}, st = S.settings;
+    var pick = h('select', null, S.profiles.map(function (x) { return h('option', { value: x.id, selected: x.id === st.profile ? 'selected' : null }, x.name); }));
+    pick.addEventListener('change', function () { act('update_settings', { changes: { profile: pick.value } }); });
+    var out = [section('Fabrication target'), pick];
+    if (p.error) return out.concat([empty(p.error)]);
+    out.push(h('div', { class: 'dim' }, 'Build volume ' + (p.build_volume_mm || []).join(' × ') + ' mm · min wall ' + p.min_wall_mm +
+      ' mm · max overhang ' + p.max_overhang_deg + '°'));
+    var inputs = {};
+    out.push(h('table', null, h('tr', null, h('th', null, 'fit'), h('th', null, 'offset mm'), h('th', null, ''), h('th', null, 'after a print')),
+      Object.keys(p.fits || {}).map(function (name) {
+        var f = p.fits[name];
+        if (f.offset_mm === null || f.offset_mm === undefined) return h('tr', null, h('td', null, name), h('td', { colspan: 3 }, f.note || 'no value'));
+        inputs[name] = field('', 'number', f.offset_mm); inputs[name].step = '0.05';
+        return h('tr', null, h('td', null, name), h('td', null, inputs[name]),
+          h('td', null, h('span', { class: 'badge ' + (f.calibrated ? 'ok' : 'warn') }, f.calibrated ? 'calibrated' : 'placeholder')),
+          h('td', null, btn('too tight', function () { act('fit_feedback', { fit_class: name, feedback: 'too tight' }); }),
+            btn('too loose', function () { act('fit_feedback', { fit_class: name, feedback: 'too loose' }); })));
+      })));
+    out.push(h('div', null, btn('Save as calibration results', function () {
+      var offsets = {}; Object.keys(inputs).forEach(function (k) { offsets[k] = inputs[k].value; });
+      act('record_calibration', { offsets: offsets });
+    }, 'primary'), btn('How to calibrate', function () { call('calibration_coupon').then(function (r) { coupon = r; render(); }, fail); })));
+    if (coupon) out.push(h('div', { class: 'dim' }, coupon.how_to_read + ' Holes: ' + coupon.holes.map(function (x) { return x.label; }).join(', ') +
+      ' around a ' + coupon.pin_mm + ' mm pin. Ask Claude to “model the calibration coupon”.'));
+
+    var sf = field('', 'number', st.safety_factor), up = h('select', null, [['+Z', [0, 0, 1]], ['+Y', [0, 1, 0]], ['+X', [1, 0, 0]], ['-Z', [0, 0, -1]], ['-Y', [0, -1, 0]], ['-X', [-1, 0, 0]]]
+      .map(function (o) { return h('option', { value: JSON.stringify(o[1]), selected: JSON.stringify(o[1]) === JSON.stringify(st.print_up) ? 'selected' : null }, 'Print up: ' + o[0]); }));
+    out.push(section('Project settings'), h('div', { class: 'row' }, h('label', null, 'Required safety factor'), sf, up,
+      btn('Save', function () { act('update_settings', { changes: { safety_factor: Number(sf.value), print_up: JSON.parse(up.value) } }); })));
+
+    var rule = field('New rule, e.g. always chamfer bottom edges 0.5 mm');
+    out.push(section('Project rules (' + S.rules.length + ')'));
+    S.rules.forEach(function (r) {
+      out.push(h('div', { class: 'card ' + (r.status === 'proposed' ? 'suggested' : '') }, h('div', { class: 'title' }, r.text),
+        h('div', { class: 'dim' }, r.status === 'proposed' ? 'proposed by Claude' : 'active'),
+        r.status === 'proposed' ? btn('✓ Keep', function () { act('decide_rule', { id: r.id, keep: true }); }) : null,
+        btn('Remove', function () { act('decide_rule', { id: r.id, keep: false }); }, 'danger')));
+    });
+    out.push(h('div', { class: 'row' }, rule, btn('Add rule', function () { act('add_rule', { text: rule.value }); })));
+
+    out.push(section('Colour key'));
+    Object.keys(S.colors.kinds).forEach(function (k) {
+      var c = S.colors.kinds[k], sw = h('span', null, '■ '); sw.style.color = rgb(c.rgb);
+      out.push(h('div', null, sw, c.icon + ' ' + c.label));
+    });
+    out.push(h('div', { class: 'dim' }, 'Solid = you confirmed it. Dashed and lighter = suggested by Claude. Faded = resolved.'));
+    return out;
+  }
+
+  // ---------- Review
+  var ICON = { pass: '✅', fail: '❌', warn: '⚠️', unclear: '❔', met: '✅', not_met: '❌' };
+  function reviewTab() {
+    var r = S.review || { state: 'none' }, out = [];
+    out.push(section('Revision'), h('div', null,
+      h('span', { class: 'badge ' + ({ approved: 'ok', sent_back: 'warn', in_review: 'warn' }[r.state] || '') }, r.state.replace('_', ' ')),
+      S.status.is_working_copy ? ' working copy of ' + (S.status.original || '?') : ' this is the original',
+      S.edit ? h('div', { class: 'dim' }, 'Claude is editing: ' + S.edit.description) : null));
+    out.push(h('div', null,
+      !S.status.is_working_copy ? btn('Start a revision (copy)', function () { act('start_revision'); }) : null,
+      btn('Compare with before', function () { act('compare'); }), btn('Run checks', function () { act('run_checks'); }),
+      btn('Approve', function () { act('decide_review', { approve: true }); }, 'primary'),
+      btn('Send back', function () { act('decide_review', { approve: false }); })));
+    if (r.summary) out.push(h('div', { class: 'card' }, h('div', { class: 'title' }, 'Claude’s summary'), r.summary));
+
+    if (r.checklist && r.checklist.length) {
+      out.push(section('Brief checklist'));
+      out.push(h('table', null, r.checklist.map(function (i) {
+        return h('tr', null, h('td', null, ICON[i.status] || '❔'), h('td', null, h('b', null, i.requirement), h('br'), h('span', { class: 'dim' }, i.notes || '')));
+      })));
+    }
+    if (S.last_checks) {
+      out.push(section('Automatic checks'));
+      S.last_checks.results.forEach(function (c) {
+        out.push(hover(h('div', { class: 'card' }, (ICON[c.status] || '') + ' ', h('b', null, c.check), h('div', { class: 'dim' }, c.detail)), c.tokens));
+      });
+    }
+    var cmp = S.last_compare;
+    if (cmp) {
+      out.push(section('Changes since the copy was made'));
+      if (cmp.unchanged) out.push(empty('Nothing has changed.'));
+      cmp.bodies_added.forEach(function (b) { out.push(hover(h('div', { class: 'card' }, '➕ New body: ' + (b.name || '')), [b.token])); });
+      cmp.bodies_removed.forEach(function (b) { out.push(h('div', { class: 'card' }, '➖ Removed body: ' + (b.name || ''))); });
+      cmp.bodies_changed.forEach(function (b) {
+        out.push(hover(h('div', { class: 'card' }, '✏️ ', h('b', null, b.name || 'Body'), h('div', { class: 'dim' },
+          b.faces_changed.length + ' face(s) changed, ' + b.faces_added.length + ' added, ' + b.faces_removed.length + ' removed' +
+          (b.volume_change_mm3 !== undefined ? ' · volume ' + (b.volume_change_mm3 >= 0 ? '+' : '') + b.volume_change_mm3 + ' mm³' : ''))),
+          b.faces_changed.concat(b.faces_added)));
+      });
+    }
+
+    var sev = h('select', null, ['needs_change', 'wrong', 'question', 'approved'].map(function (s) { return h('option', { value: s }, S.colors.review[s].icon + ' ' + S.colors.review[s].label); }));
+    var text = h('textarea', { placeholder: 'Review comment on the selection…' }), asRule = h('input', { type: 'checkbox' });
+    out.push(section('Review comments'), sev, text, h('div', { class: 'row' },
+      h('label', null, asRule, ' also save as a project rule'),
+      btn('Pin comment', function () { act('add_review_comment', { severity: sev.value, text: text.value, save_as_rule: asRule.checked }); }, 'primary')));
+    S.review_comments.forEach(function (c) {
+      var k = S.colors.review[c.severity], el = card(c, k.rgb);
+      el.appendChild(h('div', { class: 'title' }, k.icon + ' ' + c.text));
+      el.appendChild(h('div', { class: 'dim' }, where(c) + ' · ' + c.status));
+      if (c.response) el.appendChild(h('div', null, '🤖 ' + c.response));
+      el.appendChild(c.status === 'closed' ? btn('Reopen', function () { act('close_review_comment', { id: c.id, reopen: true }); })
+        : btn('Close', function () { act('close_review_comment', { id: c.id }); }));
+      out.push(el);
+    });
+
+    if (S.refinements.length) {
+      out.push(section('Sketch refinements'));
+      S.refinements.forEach(function (f) {
+        out.push(hover(h('div', { class: 'card' }, h('table', null, f.changes.map(function (c) {
+          return h('tr', null, h('td', null, h('b', null, c.what)), h('td', null, (c.from || '—') + ' → ' + (c.to || '—')), h('td', { class: 'dim' }, c.why));
+        }))), f.tokens));
+      });
+    }
+    out.push(section('Decision log'));
+    if (!S.decisions.length) out.push(empty('Every dimension Claude chooses is logged here with the request that caused it.'));
+    out.push(h('table', null, S.decisions.slice().reverse().map(function (d) {
+      return h('tr', null, h('td', null, h('b', null, d.what)), h('td', null, d.value === undefined || d.value === null ? '' : (typeof d.value === 'object' ? JSON.stringify(d.value) : d.value) + ' ' + (d.unit || '')),
+        h('td', { class: 'dim' }, d.reason));
+    })));
+    var td = field('Test, e.g. hung 2 kg from the bracket'), to = field('Outcome');
+    out.push(section('Tests'), h('div', { class: 'row' }, td, to, btn('Log', function () { act('log_test', { description: td.value, outcome: to.value }); })));
+    (S.tests || []).slice().reverse().forEach(function (t) { out.push(h('div', { class: 'card' }, h('b', null, t.description), h('div', { class: 'dim' }, t.outcome))); });
+    return out;
+  }
+
+  // ---------- frame
+  var VIEWS = { Brief: brief, Regions: regions, Locks: locksTab, Parts: partsTab, Profile: profileTab, Review: reviewTab };
+  function render() {
+    var nav = document.getElementById('tabs'); nav.textContent = '';
+    var counts = S ? { Brief: S.tasks.length + S.questions.length, Locks: S.lock_approvals.length + (S.last_verify && !S.last_verify.ok ? 1 : 0),
+      Review: S.review_comments.filter(function (c) { return c.status !== 'closed'; }).length } : {};
+    TABS.forEach(function (t) {
+      nav.appendChild(h('button', { class: t === tab ? 'on' : '', on: { click: function () { tab = t; render(); } } }, t + (counts[t] ? ' (' + counts[t] + ')' : '')));
+    });
+    view.textContent = '';
+    if (!S) return;
+    document.getElementById('doc').textContent = S.status.document || '';
+    var copy = document.getElementById('copy');
+    copy.textContent = S.status.is_working_copy ? 'working copy' : 'original'; copy.className = 'badge ' + (S.status.is_working_copy ? 'ok' : 'warn');
+    var open = S.review_comments.filter(function (c) { return c.status !== 'closed'; }).length;
+    document.getElementById('statusline').textContent = [S.status_text ? S.status_text.text : '', open ? open + ' review item(s) open' : '']
+      .filter(Boolean).join(' · ');
+    VIEWS[tab]().forEach(function (node) { if (node && node.nodeType) view.appendChild(node); });
+    mark();
+  }
+  function mark() {
+    var names = [];
+    Array.prototype.forEach.call(view.querySelectorAll('.card'), function (el) {
+      var tokens = (el.dataset.tokens || '').split(' ');
+      var hit = selected.some(function (t) { return tokens.indexOf(t) >= 0; });
+      el.classList.toggle('hit', hit);
+      if (hit) { var t = el.querySelector('.title'); if (t) names.push(t.textContent); }
+    });
+    tipEl.textContent = names.length ? 'Selected: ' + names.slice(0, 4).join(' · ') : '';
+  }
+  function load() {
+    return call('state').then(function (s) { S = s; render(); }, function (err) {
+      S = null; render(); fail(err);
+    });
+  }
+  window.fusionJavaScriptHandler = {
+    handle: function (action, data) {
+      try {
+        if (action === 'refresh') load();
+        else if (action === 'selection') { selected = (JSON.parse(data || '{}').tokens) || []; mark(); }
+      } catch (e) {}
+      return 'OK';
+    }
+  };
+  function bridgeStatus() {
+    if (!window.adsk) return;
+    adsk.fusionSendData('status', '{}').then(function (raw) {
+      var ok = JSON.parse(raw).result.bridge_running, b = document.getElementById('bridge');
+      b.textContent = ok ? 'Claude link on' : 'Claude link off'; b.className = 'badge ' + (ok ? 'ok' : 'bad');
+    }, function () {});
+  }
   render();
+  setTimeout(function () { bridgeStatus(); load(); }, 300);
 })();
 </script>
 </body>
