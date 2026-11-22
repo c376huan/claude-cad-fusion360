@@ -4,9 +4,16 @@ version = "0.1.0"
 description = "Open-source context layer that lets you direct Claude on CAD work in Autodesk Fusion."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
     "mcp==2.3.0",
+]
+
+[project.optional-dependencies]
+fea = [
+    "gmsh==4.15.2",
+    "numpy==2.5.5",
+    "scipy==1.18.1",
 ]
 
 [project.scripts]
