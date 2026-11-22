@@ -15,6 +15,9 @@ fea = [
     "numpy==2.5.5",
     "scipy==1.18.1",
 ]
+build123d = [
+    "build123d==0.13.0",
+]
 
 [project.scripts]
 claude-cad-server = "claude_cad_server.server:main"
