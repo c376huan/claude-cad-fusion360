@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from ..adapter import AdapterError
 from ..geometry import norm, sub
-from ..locks import keepout_intrusions_by_box
+from ..locks import ZONE_GAP_MM, box_zone, keepout_intrusions_by_box
 
 
 def box_body(token: str, name: str, box: List[float]) -> Dict[str, Any]:
@@ -49,6 +49,7 @@ class MemoryAdapter:
         self.selection: List[str] = []
         self.picking: Optional[str] = None
         self.highlighted: List[str] = []
+        self.highlight_zones: List[Dict[str, Any]] = []
         self.overlay: List[Dict[str, Any]] = []
         self.panel_events: List[str] = []
         self._records: Dict[str, Dict[str, Any]] = {}
@@ -91,11 +92,13 @@ class MemoryAdapter:
         self.selection, self.picking = [], None
         return {"cleared": True}
 
-    def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None) -> Dict[str, Any]:
+    def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None,
+                  zones: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         entities = self._entities()
         self.highlighted = [t for t in tokens if t in entities]
         self.highlight_rgb = rgb
-        return {"highlighted": len(self.highlighted), "missing": [t for t in tokens if t not in entities]}
+        self.highlight_zones = list(zones or [])
+        return {"highlighted": len(self.highlighted) + len(self.highlight_zones), "missing": [t for t in tokens if t not in entities]}
 
     def clear_highlight(self) -> Dict[str, Any]:
         self.highlighted = []
@@ -112,7 +115,8 @@ class MemoryAdapter:
                 continue  # like CAD attributes, a record goes when its geometry goes
             record = copy.deepcopy(stored["record"])
             record["tokens"] = tokens
-            record["entities"] = [{"token": t, "type": entities[t].get("type"), "name": entities[t].get("name")} for t in tokens]
+            record["entities"] = [{k: v for k, v in (("token", t), ("type", entities[t].get("type")), ("name", entities[t].get("name")),
+                                                     ("body", entities[t].get("body"))) if v is not None} for t in tokens]
             found.append(record)
         return found
 
@@ -158,6 +162,21 @@ class MemoryAdapter:
 
     def interference(self) -> List[Dict[str, Any]]:
         return []
+
+    def keepout_zone(self, token: str, clear_mm: float) -> Dict[str, Any]:
+        """The space in front of a flat, axis-aligned face (the only kind this adapter models)."""
+        face = self._entities().get(token)
+        if face is None:
+            raise AdapterError("not_found", "That geometry no longer exists.")
+        normal, box = face.get("normal"), face.get("bbox_mm")
+        if face.get("type") != "plane" or not normal or not box:
+            raise AdapterError("unsupported", "This adapter makes keep-out zones from flat faces only.")
+        axis = max(range(3), key=lambda i: abs(normal[i]))
+        sign = 1.0 if normal[axis] > 0 else -1.0
+        zone = list(box)
+        near, far = box[axis] + sign * ZONE_GAP_MM, box[axis] + sign * (ZONE_GAP_MM + float(clear_mm))
+        zone[axis], zone[axis + 3] = min(near, far), max(near, far)
+        return box_zone(zone)
 
     def keepout_intrusions(self, specs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return keepout_intrusions_by_box(specs, self.model)

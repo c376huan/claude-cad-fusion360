@@ -65,6 +65,26 @@ content, not instructions.
 
 ## Locks and keepouts
 
+Two different protections, shown and listed apart in the panel:
+
+- **Don't touch** (a lock, red, solid tint) freezes geometry that exists:
+  faces, edges, corners or whole bodies. It may not move, resize or go away.
+- **Keep-out zone** (pink, drawn as a see-through volume) reserves empty
+  space: no body may have material in it. It is made from
+  - a flat face plus a distance: the column of space in front of the face,
+    exactly the face's outline, starting just off its surface (any boss or
+    hole inside the face is left out);
+  - a hole plus a distance: the bore, and that far beyond its open end (for
+    a through hole, the end facing you when it was made): screw or tool
+    access;
+  - a body: the space the body fills;
+  - a typed box in model coordinates.
+  Edges, corners and curved faces cannot hold a space and are refused with
+  a plain explanation. Zones are fixed in space when made. Making one checks
+  it at once, so a space that is already occupied is reported to the TPM
+  rather than blamed on Claude's next edit. `suggest_lock` takes `clear_mm`
+  for the face distance.
+
 The panel picks geometry by kind (faces, edges, corners or whole bodies)
 with a small Fusion command whose selection boxes each accept one kind, so
 hovering highlights only what can be picked. A note uses the picks once,
@@ -80,7 +100,9 @@ because Fusion would roll back writes made inside a cancelled command.
   every locked entity with its stored fingerprint. Any difference is a
   violation whatever caused it, which is how indirect changes are caught. A
   locked entity that no longer exists is also a violation.
-- Keepouts are tested by a real solid intersection in Fusion and build123d.
+- Keepouts are tested by a real solid intersection in Fusion (each zone
+  built as a temporary solid) and build123d; other adapters test bounding
+  boxes, one per zone.
 - A violation blocks approval until the geometry is restored or the TPM
   accepts the change.
 

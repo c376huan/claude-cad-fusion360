@@ -68,6 +68,8 @@ class PanelApi:
         return self.ws.adapter.get_selection()
 
     def do_highlight(self, a):
+        if a.get("zones"):
+            return self.ws.adapter.highlight(a.get("tokens", []), a.get("rgb"), a["zones"])
         return self.ws.adapter.highlight(a.get("tokens", []), a.get("rgb"))
 
     def do_clear_highlight(self, a):
@@ -86,7 +88,8 @@ class PanelApi:
     def do_annotate(self, a):
         tokens = [] if a.get("whole") else self._tokens(a)
         result = self.ws.annotate(tokens, a.get("kind", "note"), a.get("text", ""),
-                                  {"accessory": a.get("accessory"), "fit_class": a.get("fit_class")}, TPM)
+                                  {"accessory": a.get("accessory"), "fit_class": a.get("fit_class"),
+                                   "clear_mm": a.get("clear_mm")}, TPM)
         if tokens:
             self._used(a)
         return result
@@ -124,7 +127,7 @@ class PanelApi:
         mode = a.get("mode", "lock")
         box = a.get("box_mm")
         tokens = a.get("tokens") or ([] if box else self._tokens(a))
-        result = self.ws.add_lock(tokens, a.get("reason", ""), mode, box, TPM)
+        result = self.ws.add_lock(tokens, a.get("reason", ""), mode, box, TPM, a.get("clear_mm"))
         if tokens:
             self._used(a)
         return result

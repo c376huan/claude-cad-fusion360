@@ -175,15 +175,18 @@ class Workspace:
         if parse_type not in colors.KINDS:
             raise WorkspaceError("bad_request", f"Unknown annotation type '{kind}'.")
         if parse_type == "lock" and not tokens:
-            raise WorkspaceError("no_selection", "Select the geometry to lock first.")
-        text = text.strip() or {"lock": "Do not change", "keepout": "Keep this volume empty"}.get(kind, "")
+            raise WorkspaceError("no_selection", "Pick the geometry to protect first." if kind == "lock" else
+                                 "Pick a face (the space in front of it stays empty) or a body (the space it fills).")
+        if kind == "keepout":
+            self._keepout_zones(tokens, (extra or {}).get("clear_mm"))  # refuse a bad pick before anything is saved
+        text = text.strip() or {"lock": "Do not change", "keepout": "Keep this space empty"}.get(kind, "")
         if not text:
             raise WorkspaceError("bad_request", "Type the annotation text first.")
         note = self.add_annotation(tokens, text, actor)
         parse = {"type": parse_type, "text": text}
         if kind == "keepout":
             parse["mode"] = "keepout"
-        for key in ("accessory", "fit_class"):
+        for key in ("accessory", "fit_class", "clear_mm"):
             if (extra or {}).get(key):
                 parse[key] = extra[key]
         saved = self.save_interpretation(note["id"], [parse], actor)
@@ -224,13 +227,13 @@ class Workspace:
         for parse in parses:
             record = {"id": new_id(), "kind": "parse", "annotation_id": annotation_id, "type": parse["type"],
                       "text": str(parse.get("text", "")), "status": status, "by": actor, "created": now()}
-            for key in ("accessory", "fit_class", "confidence", "mode"):
+            for key in ("accessory", "fit_class", "confidence", "mode", "clear_mm"):
                 if parse.get(key):
                     record[key] = parse[key]
             saved.append(self._put(record, tokens))
             if parse["type"] == "lock" and tokens:
                 self._add_lock(tokens, record["text"] or annotation["text"], parse.get("mode", "lock"),
-                               None, actor, parse_id=record["id"], status=status)
+                               None, actor, parse_id=record["id"], status=status, clear_mm=parse.get("clear_mm"))
         self._changed()
         return {"annotation_id": annotation_id, "parses": saved, "read_as": colors.describe_parses(saved)}
 
@@ -248,7 +251,8 @@ class Workspace:
 
     def reject(self, record_id: str, actor: str) -> Dict[str, Any]:
         _tpm_only(actor, "reject a suggestion")
-        self._delete_with_links(record_id)
+        if self._delete_with_links(record_id):
+            self.verify_locks()
         self._changed()
         return {"rejected": record_id}
 
@@ -277,25 +281,52 @@ class Workspace:
 
     def delete(self, record_id: str, actor: str) -> Dict[str, Any]:
         _tpm_only(actor, "delete a record")
-        self._delete_with_links(record_id)
+        if self._delete_with_links(record_id):
+            self.verify_locks()  # the last check may have reported the lock or keep-out just removed
         self._changed()
         return {"deleted": record_id}
 
-    def _delete_with_links(self, record_id: str) -> None:
+    def _delete_with_links(self, record_id: str) -> bool:
+        """Delete a record and everything made from it. True if a lock or keep-out went with it."""
         store = self.store()
+        removed_lock = False
         for record in self.records():
             linked = record.get("annotation_id") == record_id or record.get("parse_id") == record_id
             if record.get("id") == record_id or linked:
                 if record.get("id") != record_id:
-                    self._delete_with_links(record["id"])
+                    removed_lock = self._delete_with_links(record["id"]) or removed_lock
                     continue
                 self.adapter.delete_record(record_id)
                 if record.get("kind") == "lock":
+                    removed_lock = True
                     store.update("lock_baselines", {}, lambda b: b.pop(record_id, None) and None)
+        return removed_lock
 
     # ------------------------------------------------------------ locks and edits
 
-    def _add_lock(self, tokens, reason, mode, box_mm, actor, parse_id=None, exempt=None, status=None) -> Dict[str, Any]:
+    def _keepout_zones(self, tokens: List[str], clear_mm: Optional[float]) -> List[Dict[str, Any]]:
+        """The space a keep-out reserves in front of each picked face. Picked bodies need no zone:
+        the space they fill is the zone. Edges and corners have no space to reserve."""
+        kinds = {d.get("token"): locks.entity_kind(d.get("type")) for d in self.adapter.describe(tokens)}
+        if any(kinds.get(t) in ("edge", "corner") for t in tokens):
+            raise WorkspaceError("bad_selection", "A keep-out zone is a space, so it is made from a face (the space in front "
+                                 "of it) or a body (the space it fills). To freeze an edge or corner, use Don't touch.")
+        faces = [t for t in tokens if kinds.get(t) == "face"]
+        if not faces:
+            return []
+        try:
+            depth = float(clear_mm or 0)
+        except (TypeError, ValueError):
+            depth = 0.0
+        if not 0 < depth <= 10000:
+            raise WorkspaceError("bad_request", "Say how far in front of the face must stay empty, in mm.")
+        try:
+            return [self.adapter.keepout_zone(t, depth) for t in faces]
+        except AdapterError as exc:
+            raise WorkspaceError(exc.code, exc.message) from None
+
+    def _add_lock(self, tokens, reason, mode, box_mm, actor, parse_id=None, exempt=None, status=None,
+                  clear_mm=None) -> Dict[str, Any]:
         if mode not in ("lock", "keepout"):
             raise WorkspaceError("bad_request", "mode must be 'lock' or 'keepout'.")
         if not tokens and not box_mm:
@@ -306,6 +337,10 @@ class Workspace:
             if len(box_mm) != 6:
                 raise WorkspaceError("bad_request", "box_mm must be six numbers.")
             record["box_mm"] = [float(v) for v in box_mm]
+        if mode == "keepout" and tokens and not box_mm:
+            zones = self._keepout_zones(tokens, clear_mm)
+            if zones:
+                record.update(zones=zones, clear_mm=float(clear_mm))
         if parse_id:
             record["parse_id"] = parse_id
         if exempt:
@@ -315,11 +350,18 @@ class Workspace:
             snapshot = self.adapter.snapshot(tokens)
             self.store().update("lock_baselines", {}, lambda b: b.__setitem__(
                 record["id"], {"reason": reason, "fingerprints": snapshot, "captured": now()}))
+        else:
+            try:  # a space that is not empty now is reported at once, not blamed on Claude's next edit
+                self.verify_locks()
+            except AdapterError:
+                pass  # it is checked again after every edit
         return saved
 
-    def add_lock(self, tokens: List[str], reason: str, mode: str, box_mm: Optional[List[float]], actor: str) -> Dict[str, Any]:
-        """Lock geometry or define a keepout. Claude's are enforced at once and shown as suggested."""
-        saved = self._add_lock(tokens, reason, mode, box_mm, actor)
+    def add_lock(self, tokens: List[str], reason: str, mode: str, box_mm: Optional[List[float]], actor: str,
+                 clear_mm: Optional[float] = None) -> Dict[str, Any]:
+        """Lock geometry ('lock': Don't touch) or reserve empty space ('keepout'). Claude's are enforced at
+        once and shown as suggested."""
+        saved = self._add_lock(tokens, reason, mode, box_mm, actor, clear_mm=clear_mm)
         self._changed()
         return saved
 
@@ -958,7 +1000,11 @@ class Workspace:
         return status
 
     def highlight_record(self, record_id: str) -> Dict[str, Any]:
-        return self.adapter.highlight(self._record(record_id).get("tokens", []))
+        record = self._record(record_id)
+        zones = list(record.get("zones") or []) + ([locks.box_zone(record["box_mm"])] if record.get("box_mm") else [])
+        if zones:  # a keep-out: show the space, not the face it was taken from
+            return self.adapter.highlight([], None, zones)
+        return self.adapter.highlight(record.get("tokens", []))
 
     # ------------------------------------------------------------ colours
 
@@ -984,12 +1030,23 @@ class Workspace:
                 parses = parses_by_note.get(record["id"], [])
                 if parses:
                     top = min(parses, key=lambda p: colors.PRIORITY.index(p["type"]))
-                    add(record, table["kinds"][top["type"]]["rgb"], "resolved" if record.get("status") == "resolved" else top["status"])
+                    colour = "keepout" if top.get("mode") == "keepout" else top["type"]
+                    add(record, table["kinds"][colour]["rgb"], "resolved" if record.get("status") == "resolved" else top["status"])
                 else:
                     add(record, table["note"]["rgb"], state)
             elif kind == "region":
                 if state != "suggested" or record.get("source") != "rule":  # untinted until confirmed: rule guesses are numerous
                     add(record, table["kinds"]["interface" if record.get("accessory") else "label"]["rgb"], state)
+            elif kind == "lock" and record.get("mode") == "keepout":
+                # Drawn as the space itself, see-through, so it reads as empty room rather than as a part.
+                zones = list(record.get("zones") or []) + ([locks.box_zone(record["box_mm"])] if record.get("box_mm") else [])
+                rgb = table["kinds"]["keepout"]["rgb"]
+                if zones:
+                    items.append({"zones": zones, "rgb": rgb, "opacity": 0.3 if state != "suggested" else 0.15,
+                                  "record_id": record["id"], "rank": 0})
+                elif record.get("tokens"):  # the space a body fills
+                    items.append({"tokens": record["tokens"], "rgb": rgb, "opacity": 0.3 if state != "suggested" else 0.15,
+                                  "record_id": record["id"], "rank": 0})
             elif kind == "lock":
                 add(record, table["kinds"]["lock"]["rgb"], state)
             elif kind == "review" and record.get("status") != "closed":

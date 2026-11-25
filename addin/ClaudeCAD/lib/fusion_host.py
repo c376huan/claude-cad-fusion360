@@ -25,7 +25,8 @@ import adsk.core
 import adsk.fusion
 
 from claude_cad_core.adapter import ADAPTER_METHODS, AdapterError
-from claude_cad_core.locks import keepout_intrusions_by_box
+from claude_cad_core.geometry import bbox_overlap_volume
+from claude_cad_core.locks import ZONE_GAP_MM, keepout_intrusions_by_box, zone_bbox
 from claude_cad_core.paths import state_dir
 
 from .bridge import PROTOCOL_VERSION, BridgeError
@@ -174,6 +175,137 @@ def describe_entity(entity: Any) -> Dict[str, Any]:
     return info
 
 
+def _p(mm: List[float]) -> Any:
+    return adsk.core.Point3D.create(mm[0] / MM, mm[1] / MM, mm[2] / MM)
+
+
+def _v(direction: List[float]) -> Any:
+    return adsk.core.Vector3D.create(direction[0], direction[1], direction[2])
+
+
+def _unit(vector: List[float]) -> Optional[List[float]]:
+    length = math.sqrt(sum(c * c for c in vector))
+    return [c / length for c in vector] if length > 1e-9 else None
+
+
+def _dot(a: List[float], b: List[float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _cross(a: List[float], b: List[float]) -> List[float]:
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _zone_body(zone: Dict[str, Any]) -> Any:
+    """A keep-out zone (mm, see claude_cad_core.locks) as a temporary solid."""
+    manager = adsk.fusion.TemporaryBRepManager.get()
+    if zone.get("shape") == "box":
+        length, width, height = [max(float(s), 1e-3) / MM for s in zone["size_mm"]]
+        box = adsk.core.OrientedBoundingBox3D.create(_p(zone["center_mm"]), _v(zone["x_dir"]), _v(zone["y_dir"]), length, width, height)
+        return _try(lambda: manager.createBox(box))
+    if zone.get("shape") == "cylinder":
+        radius = float(zone["radius_mm"]) / MM
+        return _try(lambda: manager.createCylinderOrCone(_p(zone["start_mm"]), radius, _p(zone["end_mm"]), radius))
+    if zone.get("shape") == "prism":
+        normal, depth = list(zone["normal"]), float(zone["depth_mm"]) / MM
+        margin = ZONE_GAP_MM / MM  # hole cutters run this much past both ends, so a cut never leaves a skin
+        body = _try(lambda: _prism_body([[c / MM for c in p] for p in zone["outline_mm"]], normal, depth))
+        for hole in zone.get("holes_mm") or []:  # bosses and holes inside the face: not in front of it
+            start = [[c / MM - normal[i] * margin for i, c in enumerate(p)] for p in hole]
+            cutter = _try(lambda start=start: _prism_body(start, normal, depth + 2 * margin))
+            if body is not None and cutter is not None:
+                _try(lambda cutter=cutter: manager.booleanOperation(body, cutter, adsk.fusion.BooleanTypes.DifferenceBooleanType))
+        return body
+    return None
+
+
+def _prism_body(points: List[List[float]], normal: List[float], depth: float) -> Any:
+    """A solid made by sweeping a flat polygon (cm, counter-clockwise seen from normal) along normal by depth."""
+    definition = adsk.fusion.BRepBodyDefinition.create()
+    shell = definition.lumpDefinitions.add().shellDefinitions.add()
+    count = len(points)
+    bottom = [adsk.core.Point3D.create(*p) for p in points]
+    top = [adsk.core.Point3D.create(*[p[i] + normal[i] * depth for i in range(3)]) for p in points]
+    low = [definition.createVertexDefinition(p) for p in bottom]
+    high = [definition.createVertexDefinition(p) for p in top]
+    line = adsk.core.Line3D.create
+    base = [definition.createEdgeDefinitionByCurve(low[i], low[(i + 1) % count], line(bottom[i], bottom[(i + 1) % count])) for i in range(count)]
+    lid = [definition.createEdgeDefinitionByCurve(high[i], high[(i + 1) % count], line(top[i], top[(i + 1) % count])) for i in range(count)]
+    rise = [definition.createEdgeDefinitionByCurve(low[i], high[i], line(bottom[i], top[i])) for i in range(count)]
+
+    def face(origin: Any, outward: List[float], coedges: List[Any]) -> None:
+        loop = shell.faceDefinitions.add(adsk.core.Plane.create(origin, _v(outward)), False).loopDefinitions.add()
+        for edge, opposed in coedges:
+            loop.bRepCoEdgeDefinitions.add(edge, opposed)
+
+    # Each loop runs counter-clockwise seen from outside its face.
+    face(bottom[0], [-c for c in normal], [(base[i], True) for i in reversed(range(count))])
+    face(top[0], normal, [(lid[i], False) for i in range(count)])
+    for i in range(count):
+        j = (i + 1) % count
+        side = [bottom[j].x - bottom[i].x, bottom[j].y - bottom[i].y, bottom[j].z - bottom[i].z]
+        face(bottom[i], _unit(_cross(side, normal)) or normal, [(base[i], False), (rise[j], False), (lid[i], True), (rise[i], True)])
+    return definition.createBody()
+
+
+def _zone_outline(zone: Dict[str, Any], body: Any) -> List[Any]:
+    """The lines that outline a zone: a prism's two ends and its corners (not every facet of a
+    curved side); for a box or cylinder, the solid's own edges."""
+    if zone.get("shape") != "prism":
+        return [edge.geometry for edge in (_try(lambda: list(body.edges), []) or [])]
+    lift = [c * float(zone["depth_mm"]) for c in zone["normal"]]
+    curves = []
+    for polygon in [zone["outline_mm"]] + list(zone.get("holes_mm") or []):
+        low = [_p(p) for p in polygon]
+        high = [_p([p[i] + lift[i] for i in range(3)]) for p in polygon]
+        count = len(low)
+        for i in range(count):
+            j = (i + 1) % count
+            curves += [adsk.core.Line3D.create(low[i], low[j]), adsk.core.Line3D.create(high[i], high[j])]
+            before = _unit([low[i].x - low[i - 1].x, low[i].y - low[i - 1].y, low[i].z - low[i - 1].z])
+            after = _unit([low[j].x - low[i].x, low[j].y - low[i].y, low[j].z - low[i].z])
+            if before and after and _dot(before, after) < math.cos(math.radians(25)):
+                curves.append(adsk.core.Line3D.create(low[i], high[i]))  # a real corner, not a facet of a curve
+    return curves
+
+
+def _loop_points(loop: Any) -> List[List[float]]:
+    """A face boundary loop as an ordered polygon (cm). Curves are split finely enough to stay within 0.01 mm."""
+    points: List[List[float]] = []
+    for tolerance in (0.001, 0.01):  # coarser only if the fine outline is very long
+        points = []
+        for coedge in loop.coEdges:
+            evaluator = coedge.edge.evaluator
+            extents = evaluator.getParameterExtents()
+            strokes = evaluator.getStrokes(extents[1], extents[2], tolerance) if extents[0] else (False, [])
+            segment = [[p.x, p.y, p.z] for p in strokes[1]] if strokes[0] else []
+            if coedge.isOpposedToEdge:
+                segment.reverse()
+            for point in segment:
+                if not points or math.dist(points[-1], point) > 1e-6:
+                    points.append(point)
+        if len(points) > 1 and math.dist(points[0], points[-1]) <= 1e-6:
+            points.pop()
+        if len(points) <= 400:
+            break
+    return points
+
+
+def _inset(polygon: List[List[float]], distance: float) -> List[List[float]]:
+    """Move each corner of a counter-clockwise 2D polygon inwards, so its sides sit distance inside the original."""
+    count, moved = len(polygon), []
+    for i in range(count):
+        a, b, c = polygon[i - 1], polygon[i], polygon[(i + 1) % count]
+        first = _unit([b[0] - a[0], b[1] - a[1], 0.0]) or [1.0, 0.0, 0.0]
+        second = _unit([c[0] - b[0], c[1] - b[1], 0.0]) or first
+        left_a, left_b = [-first[1], first[0]], [-second[1], second[0]]
+        k = 1 + left_a[0] * left_b[0] + left_a[1] * left_b[1]
+        shift = [distance * left_b[0], distance * left_b[1]] if k < 0.25 else \
+            [distance * (left_a[0] + left_b[0]) / k, distance * (left_a[1] + left_b[1]) / k]
+        moved.append([b[0] + shift[0], b[1] + shift[1]])
+    return moved
+
+
 def _under_state_dir(path: str) -> str:
     """Files are only read from or written to Claude CAD's own state folder."""
     real = os.path.realpath(path)
@@ -279,20 +411,24 @@ class FusionHost:
     def describe(self, tokens: List[str]) -> List[Dict[str, Any]]:
         return [describe_entity(entity) for token in tokens for entity in self._find(token)[:1]]
 
-    def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None) -> Dict[str, Any]:
-        """Show only these entities tinted, hiding the other tints while it lasts.
+    def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None,
+                  zones: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """Show only these entities (or keep-out zones) tinted, hiding the other tints while it lasts.
 
         Drawn as depth-correct graphics rather than by selecting, so nothing shows through
         the geometry in front of it and the user's own selection is left alone.
         """
         self._clear_focus()
-        if not tokens:
+        if not tokens and not zones:
             return {"highlighted": 0, "missing": []}
         colour = rgb if (isinstance(rgb, list) and len(rgb) == 3) else HIGHLIGHT_RGB
         group = self._design().rootComponent.customGraphicsGroups.add()
         self._focus_group = group
         effect = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(colour[0], colour[1], colour[2], 235))
         highlighted, missing = 0, []
+        for zone in zones or []:
+            if self._draw_zone(group, zone, colour, 110):
+                highlighted += 1
         for token in tokens:
             drawn = False
             for entity in self._find(token)[:1]:
@@ -352,6 +488,23 @@ class FusionHost:
             return False
         _try(lambda: setattr(graphic, "color", effect))
         _try(lambda: setattr(graphic, "weight", 4 if kind == "BRepEdge" else 3))
+        return True
+
+    def _draw_zone(self, group: Any, zone: Dict[str, Any], rgb: List[int], alpha: int) -> bool:
+        """A keep-out zone as a see-through volume with solid outlines, so it reads as reserved space."""
+        body = _zone_body(zone)
+        fill = _try(lambda: group.addBRepBody(body)) if body is not None else None
+        if fill is None:
+            return False
+        red, green, blue = rgb
+        _try(lambda: setattr(fill, "color", adsk.fusion.CustomGraphicsSolidColorEffect.create(
+            adsk.core.Color.create(red, green, blue, max(30, min(alpha, 200))))))
+        outline = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(red, green, blue, 255))
+        for curve in _zone_outline(zone, body):
+            line = _try(lambda curve=curve: group.addCurve(curve))
+            if line is not None:
+                _try(lambda line=line: setattr(line, "color", outline))
+                _try(lambda line=line: setattr(line, "weight", 2))
         return True
 
     # ------------------------------------------------------------ records (attributes)
@@ -509,38 +662,144 @@ class FusionHost:
                           "volume_mm3": round(_try(lambda: result.interferenceBody.volume, 0.0) * MM**3, 4)})
         return found
 
+    def keepout_zone(self, token: str, clear_mm: float) -> Dict[str, Any]:
+        """The space a keep-out reserves in front of a face, up to clear_mm away (zone dicts: see locks.py).
+
+        A hole keeps its bore clear, plus clear_mm beyond its open end (for a through hole, the end
+        facing the viewer): screw or tool access. A flat face keeps the column of space in front of it
+        clear, exactly its own shape, starting just off its surface. Curved faces are refused.
+        """
+        entities = self._find(token)
+        if not entities:
+            raise AdapterError("not_found", "That geometry no longer exists.")
+        face = entities[0]
+        if _short_type(face) != "BRepFace":
+            raise AdapterError("bad_request", "A keep-out zone is taken from a face.")
+        anchor = _try(lambda: face.pointOnFace)
+        if anchor is None:
+            raise AdapterError("cannot_measure", "Fusion could not read that face.")
+        depth, gap = float(clear_mm) / MM, ZONE_GAP_MM / MM
+        body = face.body
+        geometry = face.geometry
+
+        def solid_at(point: List[float]) -> bool:
+            where = _try(lambda: body.pointContainment(adsk.core.Point3D.create(*point)))
+            return where == adsk.fusion.PointContainment.PointInsidePointContainment
+
+        on = [anchor.x, anchor.y, anchor.z]
+        if _surface_kind(geometry) == "cylinder":
+            axis = _unit(_vec(geometry.axis))
+            origin = [geometry.origin.x, geometry.origin.y, geometry.origin.z]
+            rel = [on[i] - origin[i] for i in range(3)]
+            radial = _unit([rel[i] - _dot(rel, axis) * axis[i] for i in range(3)]) if axis else None
+            radius = geometry.radius
+            nodes = self._face_nodes(face)
+            if axis and radial and nodes and solid_at([on[i] + radial[i] * 0.05 for i in range(3)]):  # material outside it: a hole
+                along = [_dot([n[i] - origin[i] for i in range(3)], axis) for n in nodes]
+                low, high = min(along), max(along)
+
+                def opens(t: float, sign: float) -> bool:  # nothing solid just past this end of the bore
+                    return not any(solid_at([origin[i] + axis[i] * (t + sign * step) for i in range(3)])
+                                   for step in (0.05, min(radius, depth)))
+
+                low_open, high_open = opens(low, -1.0), opens(high, 1.0)
+                eye = _try(lambda: self._app.activeViewport.camera.eye)
+                if low_open and high_open and eye is not None:
+                    # A through hole: keep clear the end facing you (where a screwdriver comes from),
+                    # not the far side, which usually sits against the part it fastens to.
+                    mid = [origin[i] + axis[i] * (low + high) / 2 for i in range(3)]
+                    if _dot([eye.x - mid[0], eye.y - mid[1], eye.z - mid[2]], axis) >= 0:
+                        low_open = False
+                    else:
+                        high_open = False
+                low = low - depth if low_open else low + gap
+                high = high + depth if high_open else high - gap
+                start = [(origin[i] + axis[i] * low) * MM for i in range(3)]
+                end = [(origin[i] + axis[i] * high) * MM for i in range(3)]
+                return {"shape": "cylinder", "start_mm": start, "end_mm": end, "radius_mm": (radius - gap) * MM}
+
+        if _surface_kind(geometry) != "plane":
+            raise AdapterError("unsupported", "A keep-out zone is taken from a flat face or a hole. For a curved face, "
+                               "pick a flat face or a hole next to the space, or a body that fills it.")
+        normal = None
+        result = _try(lambda: face.evaluator.getNormalAtPoint(anchor))
+        if result and result[0]:
+            normal = _unit(_vec(result[1]))
+        if normal is None:
+            raise AdapterError("cannot_measure", "Fusion could not find which way that face points.")
+        if solid_at([on[i] + normal[i] * 0.05 for i in range(3)]):
+            normal = [-c for c in normal]  # make sure it points out of the material
+        # The exact outline of the face, swept out in front of it: a pocket floor of any shape keeps
+        # only its own column of space, never a corner of the walls around it, and the space over a
+        # boss or hole inside the face is left out.
+        loops = list(face.loops)
+        outer = next((l for l in loops if _try(lambda l=l: l.isOuter, False)), None)
+        points = _loop_points(outer) if outer is not None else []
+        if len(points) < 3:
+            raise AdapterError("cannot_measure", "Fusion could not read the outline of that face.")
+        world = min(([1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0]), key=lambda w: abs(_dot(w, normal)))
+        across = _unit([world[i] - _dot(world, normal) * normal[i] for i in range(3)]) or [1.0, 0, 0]
+        up = _cross(normal, across)
+        front = max(_dot([p[i] - on[i] for i in range(3)], normal) for p in points) + gap
+
+        def lay_out(polygon: List[List[float]], inwards: float) -> List[List[float]]:
+            flat = [[_dot([p[i] - on[i] for i in range(3)], across), _dot([p[i] - on[i] for i in range(3)], up)] for p in polygon]
+            if sum(flat[i - 1][0] * flat[i][1] - flat[i][0] * flat[i - 1][1] for i in range(len(flat))) < 0:
+                flat.reverse()  # counter-clockwise seen from in front
+            return [[round((on[i] + across[i] * a + up[i] * b + normal[i] * front) * MM, 4) for i in range(3)]
+                    for a, b in _inset(flat, inwards)]
+
+        zone: Dict[str, Any] = {"shape": "prism", "outline_mm": lay_out(points, gap), "normal": [round(c, 7) for c in normal],
+                                "depth_mm": float(clear_mm)}
+        holes = [lay_out(hole, -gap) for hole in (_loop_points(l) for l in loops if l is not outer) if len(hole) >= 3]
+        if holes:
+            zone["holes_mm"] = holes
+        return zone
+
+    def _face_nodes(self, face: Any) -> List[List[float]]:
+        """Points covering a face (cm): its display mesh, or a coarse mesh made for the purpose."""
+        mesh = _try(lambda: face.meshManager.displayMeshes.bestMesh)
+        if mesh is None or not _try(lambda: mesh.nodeCount, 0):
+            calculator = _try(lambda: face.meshManager.createMeshCalculator())
+            if calculator is not None:
+                _try(lambda: calculator.setQuality(adsk.fusion.TriangleMeshQualityOptions.LowQualityTriangleMesh))
+                mesh = _try(lambda: calculator.calculate())
+        flat = list(_try(lambda: mesh.nodeCoordinatesAsDouble, []) or []) if mesh is not None else []
+        return [flat[i:i + 3] for i in range(0, len(flat) - 2, 3)]
+
     def keepout_intrusions(self, specs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """True solid intersection between each keepout volume and every other body."""
         manager = adsk.fusion.TemporaryBRepManager.get()
         bodies = self._solid_bodies()
         found = []
         for spec in specs:
-            tool = None
-            tokens = spec.get("tokens") or []
-            if len(tokens) == 1:
-                entities = self._find(tokens[0])
+            zones = spec.get("zones") or []
+            tools = [(tool, zone_bbox(zone)) for zone in zones for tool in [_zone_body(zone)] if tool is not None]
+            if not zones:  # the space a body fills
+                tokens = spec.get("tokens") or []
+                entities = self._find(tokens[0]) if len(tokens) == 1 else []
                 if entities and _short_type(entities[0]) == "BRepBody":
                     tool = _try(lambda: manager.copy(entities[0]))
-            if tool is None:
-                x0, y0, z0, x1, y1, z1 = [v / MM for v in spec["box_mm"]]
-                box = adsk.core.OrientedBoundingBox3D.create(
-                    adsk.core.Point3D.create((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2),
-                    adsk.core.Vector3D.create(1, 0, 0), adsk.core.Vector3D.create(0, 1, 0), x1 - x0, y1 - y0, z1 - z0)
-                tool = _try(lambda: manager.createBox(box))
+                    if tool is not None:
+                        tools = [(tool, spec["box_mm"])]
             exempt = set(spec.get("exempt", []))
             for body in bodies:
                 token = body.entityToken
                 if token in exempt:
                     continue
-                volume = None
-                if tool is not None:
+                box = _bbox(body)
+                volume: Optional[float] = 0.0
+                for tool, reach in tools:
+                    if box and reach and bbox_overlap_volume(box, reach) <= 0:
+                        continue  # nowhere near: no need for a boolean
                     target = _try(lambda body=body: manager.copy(body))
-                    if target is not None and _try(lambda: manager.booleanOperation(
+                    if target is None or not _try(lambda target=target, tool=tool: manager.booleanOperation(
                             target, tool, adsk.fusion.BooleanTypes.IntersectionBooleanType)):
-                        volume = _try(lambda: target.volume * MM**3)
-                if volume is None:  # fall back to a bounding-box test
-                    hits = keepout_intrusions_by_box([spec], [{"token": token, "name": body.name, "bbox_mm": _bbox(body)}])
-                    found.extend(hits)
+                        volume = None
+                        break
+                    volume += _try(lambda target=target: target.volume, 0.0) * MM**3
+                if not tools or volume is None:  # fall back to a bounding-box test
+                    found.extend(keepout_intrusions_by_box([spec], [{"token": token, "name": body.name, "bbox_mm": box}]))
                 elif volume > 1e-6:
                     found.append({"id": spec["id"], "body_token": token, "body_name": body.name,
                                   "volume_mm3": round(volume, 4), "method": "solid intersection"})
@@ -696,6 +955,9 @@ class FusionHost:
         for item in items:
             red, green, blue = item["rgb"]
             alpha = int(255 * float(item.get("opacity", 0.6)))
+            for zone in item.get("zones") or []:  # keep-out zones: the reserved space itself
+                if self._draw_zone(group, zone, item["rgb"], alpha):
+                    drawn += 1
             effect = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(red, green, blue, alpha))
             for token in item.get("tokens", []):
                 if token in seen:

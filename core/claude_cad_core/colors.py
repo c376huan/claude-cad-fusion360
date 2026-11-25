@@ -13,7 +13,7 @@ NEUTRAL = {"rgb": [0, 165, 165], "icon": "🗒", "label": "Note"}
 
 # Parse types, in the order used when one piece of geometry has several.
 KINDS: Dict[str, Dict[str, Any]] = {
-    "lock": {"rgb": [220, 38, 38], "icon": "⛔", "label": "Locked / keepout"},
+    "lock": {"rgb": [220, 38, 38], "icon": "⛔", "label": "Don't touch"},
     "change": {"rgb": [234, 120, 20], "icon": "✏️", "label": "Change request"},
     "question": {"rgb": [234, 190, 8], "icon": "❓", "label": "Question"},
     "interface": {"rgb": [22, 163, 74], "icon": "🔗", "label": "Interface"},
@@ -22,6 +22,10 @@ KINDS: Dict[str, Dict[str, Any]] = {
     "intent": {"rgb": [147, 51, 234], "icon": "💡", "label": "Intent / rationale"},
 }
 PRIORITY: List[str] = list(KINDS)
+
+# A keep-out zone is enforced like a lock, but it protects empty space rather than geometry, so it has
+# its own colour and is drawn as a see-through volume instead of a tint on the faces.
+KEEPOUT = {"rgb": [219, 39, 119], "icon": "🚫", "label": "Keep-out zone"}
 
 REVIEW: Dict[str, Dict[str, Any]] = {
     "violation": {"rgb": [220, 38, 38], "icon": "⛔", "label": "Lock violation"},
@@ -38,6 +42,7 @@ OPACITY = {"confirmed": 0.6, "suggested": 0.28, "resolved": 0.1, "open": 0.6}
 def palette(overrides: Dict[str, List[int]] | None = None) -> Dict[str, Any]:
     """The colour table, with the user's configured colours applied."""
     kinds = {k: dict(v) for k, v in KINDS.items()}
+    kinds["keepout"] = dict(KEEPOUT)  # a colour, not a parse type: a keep-out is a lock with mode 'keepout'
     neutral = dict(NEUTRAL)
     for key, rgb in (overrides or {}).items():
         if not (isinstance(rgb, list) and len(rgb) == 3):
@@ -55,7 +60,7 @@ def describe_parses(parses: List[Dict[str, Any]]) -> str:
     for parse in sorted(parses, key=lambda p: PRIORITY.index(p["type"]) if p.get("type") in PRIORITY else 99):
         if parse.get("status") == "rejected":
             continue
-        kind = KINDS.get(parse.get("type", ""), {"icon": "•"})
+        kind = KEEPOUT if parse.get("mode") == "keepout" else KINDS.get(parse.get("type", ""), {"icon": "•"})
         text = parse.get("text") or kind.get("label", "")
         extra = [str(parse[k]) for k in ("accessory", "fit_class") if parse.get(k)]
         if extra:

@@ -74,7 +74,8 @@ Claude reads each annotation, extracts its meaning, recolours the geometry and a
 | Blue | 🏷 | Label / identity | Part/region name |
 | Green | 🔗 | Interface | Tied to a component + fit class |
 | Orange | ✏️ | Change request | Added to the task list |
-| Red | ⛔ | Locked / keepout | **Enforced** (section 7) |
+| Red | ⛔ | Don't touch (locked geometry) | **Enforced** (section 7) |
+| Pink, see-through volume | 🚫 | Keep-out zone (space kept empty) | **Enforced** (section 7) |
 | Purple | 💡 | Intent / rationale | Context for decisions |
 | Yellow | ❓ | Question | Answered before building |
 | Grey | 📏 | Fit / tolerance | Applies the printer profile offset |
@@ -85,7 +86,7 @@ Claude reads each annotation, extracts its meaning, recolours the geometry and a
 
 ## 7. Locks and keepouts (enforced)
 
-- "Do not touch this" → 🔴 locked faces/features/regions. "Keep this empty" → 🔴 keepout volume.
+- Two different protections. **Don't touch** freezes material that exists: faces, edges, corners or whole bodies (⛔ red tint). **Keep-out zone** keeps space empty: the space in front of a flat face up to a distance, a hole's bore and the space beyond its open end, the space a body fills, or a typed box (🚫 pink, drawn see-through so it reads as space, not as a part).
 - Geometry is picked by kind (faces, edges, corners, whole bodies) with Fusion's own filtered selection, so only that kind highlights while picking.
 - **Before edits:** the MCP server refuses edits to locked entities. Plans that touch locks require TPM approval.
 - **After edits:** locked geometry is compared before/after (positions, sizes, shape). Any change shows as a ⛔ violation in review and blocks acceptance.

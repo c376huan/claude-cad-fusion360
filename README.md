@@ -115,9 +115,12 @@ theory.
   and blocks approval, but the edit itself is not physically prevented.
 - **Approve does not merge.** Approving marks the working copy as accepted;
   it does not overwrite your original document.
-- **Highlighting uses Fusion's selection**, so hovering replaces what you had
-  selected. "Suggested" shows as lighter colour rather than dashed outlines.
-  The model-to-panel link follows selection, not mouse hover.
+- **Highlighting is drawn over the model** and leaves your selection alone.
+  "Suggested" shows as lighter colour rather than dashed outlines. The
+  model-to-panel link follows selection, not mouse hover.
+- **Keep-out zones are fixed in space** once made, and are taken from flat
+  faces, holes, bodies or typed boxes. Other curved faces are not supported:
+  pick a flat face or hole next to the space, or a body that fills it.
 - **Comparison is a list** of changed bodies and faces with highlighting, not
   a ghosted overlay of the original.
 - **Accessory keepouts are boxes** in model coordinates and do not follow a

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from claude_cad_core import colors, profiles, regions
+from claude_cad_core import colors, locks, profiles, regions
 from claude_cad_core.accessories import AccessoryError, AccessoryLibrary, effective
 from claude_cad_core.adapters.memory import MemoryAdapter, box_body
 from claude_cad_core.geometry import diff_bodies, fingerprint_diff, thin_walls
@@ -181,6 +181,93 @@ def test_keepout_box_and_body(tmp_path):
     adapter2.project_id = "two"
     ws2.add_lock(["k"], "keep empty", "keepout", None, "tpm")
     assert ws2.verify_locks()["ok"]
+
+
+def test_keepout_from_a_face_reserves_the_space_in_front_of_it(tmp_path):
+    ws, adapter = make(tmp_path)  # the bracket is 40 x 20 x 10
+    ws.annotate(["b1/f2+"], "keepout", "lid swings here", {"clear_mm": 15}, "tpm")
+    lock = [l for l in ws.state()["locks"] if l["mode"] == "keepout"][0]
+    assert lock["clear_mm"] == 15 and lock["zones"][0]["shape"] == "box"
+    assert locks.zone_bbox(lock["zones"][0]) == pytest.approx([0, 0, 10.05, 40, 20, 25.05])
+    assert ws.verify_locks()["ok"]  # the bracket itself is not inside: the space starts just off its face
+    adapter.model.append(box_body("b2", "Cable clip", [5, 5, 12, 10, 10, 14]))
+    hits = ws.verify_locks()["keepout_intrusions"]
+    assert [(i["body_name"], i["reason"]) for i in hits] == [("Cable clip", "lid swings here")]
+    adapter.model[1] = box_body("b2", "Cable clip", [5, 5, 30, 10, 10, 34])  # beyond the reserved 15 mm
+    assert ws.verify_locks()["ok"]
+    # one keep-out on two faces: something between their two spaces is in neither
+    ws.annotate(["b1/f0-", "b1/f0+"], "keepout", "", {"clear_mm": 5}, "tpm")
+    adapter.model[1] = box_body("b2", "Insert", [10, 5, 2, 30, 10, 8])
+    assert ws.verify_locks()["ok"]
+    adapter.model[1] = box_body("b2", "Insert", [42, 5, 2, 44, 10, 8])
+    assert [i["body_name"] for i in ws.verify_locks()["keepout_intrusions"]] == ["Insert"]
+
+
+def test_keepout_needs_a_face_with_a_distance_or_a_body(tmp_path):
+    ws, adapter = make(tmp_path)
+    adapter.extra["e1"] = {"type": "BRepEdge", "body": "Bracket", "length_mm": 40.0}
+    adapter.extra["v1"] = {"type": "BRepVertex", "body": "Bracket", "point_mm": [0, 0, 0]}
+    for token in ("e1", "v1"):
+        with refuse("bad_selection"):  # an edge or a corner holds no space
+            ws.annotate([token], "keepout", "", {"clear_mm": 5}, "tpm")
+    with refuse("bad_request"):  # how far in front of the face?
+        ws.annotate(["b1/f2+"], "keepout", "", None, "tpm")
+    assert ws.state()["annotations"] == []  # a refused keep-out leaves nothing half made
+    ws.annotate(["e1", "v1"], "lock", "", None, "tpm")  # edges and corners can be frozen instead
+    assert [l["mode"] for l in ws.state()["locks"]] == ["lock"]
+    # Claude reserves space the same way: a suggestion, enforced at once
+    ws.add_lock(["b1/f0+"], "connector access", "keepout", None, "claude", clear_mm=8)
+    mine = [l for l in ws.state()["locks"] if l["mode"] == "keepout"][0]
+    assert mine["status"] == "suggested" and mine["zones"] and mine["clear_mm"] == 8
+
+
+def test_keepout_is_drawn_as_its_space_in_its_own_colour(tmp_path):
+    ws, adapter = make(tmp_path)
+    ws.annotate(["b1/f2+"], "keepout", "", {"clear_mm": 5}, "tpm")
+    ws.annotate(["b1/f0-"], "lock", "", None, "tpm")
+    spaces = [i for i in adapter.overlay if i.get("zones")]
+    assert len(spaces) == 1 and spaces[0]["rgb"] == colors.KEEPOUT["rgb"] != colors.KINDS["lock"]["rgb"]
+    tints = {tuple(i["tokens"]): i["rgb"] for i in adapter.overlay if i.get("tokens")}
+    assert tints[("b1/f0-",)] == colors.KINDS["lock"]["rgb"] and tints[("b1/f2+",)] == colors.KEEPOUT["rgb"]
+    keepout = [l for l in ws.state()["locks"] if l["mode"] == "keepout"][0]
+    ws.highlight_record(keepout["id"])  # shows the reserved space, not the face it was taken from
+    assert adapter.highlight_zones == keepout["zones"] and adapter.highlighted == []
+    assert colors.KEEPOUT["icon"] in ws.state()["annotations"][0]["read_as"]
+
+
+def test_zone_boxes():
+    half = 2 ** -0.5
+    turned = {"shape": "box", "center_mm": [0, 0, 0], "x_dir": [half, half, 0], "y_dir": [-half, half, 0], "size_mm": [20, 10, 5]}
+    assert locks.zone_bbox(turned) == pytest.approx([-10.607, -10.607, -2.5, 10.607, 10.607, 2.5], abs=1e-3)
+    bore = {"shape": "cylinder", "start_mm": [0, 0, 0], "end_mm": [0, 0, 30], "radius_mm": 5}
+    assert locks.zone_bbox(bore) == pytest.approx([-5, -5, 0, 5, 5, 30])
+    assert locks.zone_bbox(locks.box_zone([1, 2, 3, 4, 6, 8])) == pytest.approx([1, 2, 3, 4, 6, 8])
+    floor = {"shape": "prism", "outline_mm": [[0, 0, 10], [4, 0, 10], [4, 2, 10], [0, 2, 10]], "normal": [0, 0, 1],
+             "depth_mm": 5, "holes_mm": [[[1, 1, 10], [2, 1, 10], [2, 1.5, 10]]]}
+    assert locks.zone_bbox(floor) == pytest.approx([0, 0, 10, 4, 2, 15])
+    assert locks.zone_bbox({"shape": "blob"}) is None
+    assert [locks.entity_kind(t) for t in ("BRepFace", "plane", "BRepEdge", "BRepVertex", "BRepBody", "body", "Sketch")] == \
+        ["face", "face", "edge", "corner", "body", "body", "other"]
+
+
+def test_panel_picks_by_kind_and_uses_a_pick_once(tmp_path):
+    from claude_cad_core.adapter import AdapterError
+    from claude_cad_core.panel import PanelApi
+    ws, adapter = make(tmp_path)
+    api = PanelApi(ws)
+    assert api.call("pick", {"level": "corner"}) == {"picking": "corner"}
+    assert api.call("selection", {})["picking"] == "corner"
+    with pytest.raises(AdapterError):
+        api.call("pick", {"level": "everything"})
+    adapter.selection = ["b1/f2+"]
+    api.call("annotate", {"kind": "change", "text": "fillet this 2 mm"})
+    assert adapter.selection == [] and adapter.picking is None  # like a finished Fusion command
+    adapter.selection = ["b1/f1+"]
+    api.call("annotate", {"kind": "keepout", "text": "", "clear_mm": 12})
+    assert [l.get("clear_mm") for l in ws.state()["locks"]] == [12.0]
+    zone = locks.box_zone([0, 0, 0, 1, 1, 1])
+    api.call("highlight", {"tokens": [], "zones": [zone]})
+    assert adapter.highlight_zones == [zone]
 
 
 # ---------------------------------------------------------------- accessories

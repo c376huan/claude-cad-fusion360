@@ -20,6 +20,9 @@ Records are JSON dicts with at least {id, kind}. The adapter stores each record
 on the entities given by ``tokens`` (or on the document when empty) and returns
 them from ``list_records`` with current ``tokens`` and ``entities`` added.
 
+Keep-out zones (``keepout_zone``, ``keepout_intrusions``, overlay items) use
+the zone dicts described in ``locks.py``.
+
 The panel may also call ``start_pick(level)``, ``stop_pick()`` and
 ``clear_selection()`` on an adapter that has them (picking geometry of one
 kind: face, edge, corner or body). They are for the person at the panel only
@@ -44,6 +47,7 @@ ADAPTER_METHODS = (
     "parameters",
     "timeline",
     "interference",
+    "keepout_zone",
     "keepout_intrusions",
     "start_revision",
     "export_step",

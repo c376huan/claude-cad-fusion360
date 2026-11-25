@@ -23,6 +23,10 @@ def norm(a: Sequence[float]) -> float:
     return math.sqrt(dot(a, a))
 
 
+def cross(a: Sequence[float], b: Sequence[float]) -> List[float]:
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
 def bbox_size(box: Box) -> List[float]:
     return [box[3] - box[0], box[4] - box[1], box[5] - box[2]]
 
