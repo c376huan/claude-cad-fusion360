@@ -4,8 +4,8 @@ An open-source context layer that lets you direct Claude on CAD work the way a
 technical project manager (TPM) directs an engineer: give a clear brief, let
 Claude do the modelling, then review the result with proper tools.
 
-- A **Fusion add-in** gives you the panel: notes, regions, locks, parts,
-  hardware profile and review.
+- A **Fusion add-in** gives you the panel, with four tabs: Annotate, Parts,
+  Printer and Check.
 - A local **Claude CAD MCP server** gives Claude the context and enforces the
   rules: what you selected, your notes, component dimensions, locks, fits.
 - Modelling goes through **Autodesk's official local Fusion MCP**.
@@ -75,8 +75,8 @@ Then, with the add-in running, write a note in the panel and tell Claude:
 | Interpretation | Claude's reading shown per note with colour, icon and label; confirm, correct or reject |
 | Locks and keepouts | Refused before edits, verified after, indirect changes caught, approval needed to override |
 | Regions | Rule-based detection (holes, patterns, pockets, bosses, slots, thin walls), Claude suggestions, manual grouping |
-| Parts library | Values with their sources; your measurement always wins; insert as a reference body with keepouts |
-| Hardware profile | Fit classes with offsets from the profile, calibration, fit feedback, printability checks |
+| Parts library | Values with their sources; your measurement always wins; 3D view with labelled dimensions; insert as a reference body with keepouts |
+| Hardware profile | Fit classes with offsets from the profile, calibration from a measured hole, printability checks |
 | Review | Before/after comparison, checks, checklist, pinned comments, decision log, approve or send back |
 | Sketches | Rough sketch preserved (locked), refined copy linked with every change explained |
 | Analysis | Hand calculations with assumptions shown; local FEA with a built-in solver |
