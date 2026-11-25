@@ -29,7 +29,8 @@ class PanelApi:
         if not tokens:
             tokens = [i["token"] for i in self.ws.adapter.get_selection().get("items", []) if i.get("token")]
         if len(tokens) < need:
-            raise WorkspaceError("no_selection", f"Select {'something' if need == 1 else f'{need} things'} in the model first.")
+            raise WorkspaceError("no_selection", "Click part of your model first (a face, edge or body)." if need == 1
+                                 else f"Click {need} things in your model first (hold Shift or Cmd to pick more than one).")
         return tokens
 
     # --- state
@@ -54,6 +55,11 @@ class PanelApi:
     # --- brief
     def do_add_note(self, a):
         return self.ws.add_annotation([] if a.get("whole") else self._tokens(a), a.get("text", ""), TPM)
+
+    def do_annotate(self, a):
+        tokens = [] if a.get("whole") else self._tokens(a)
+        return self.ws.annotate(tokens, a.get("kind", "note"), a.get("text", ""),
+                                {"accessory": a.get("accessory"), "fit_class": a.get("fit_class")}, TPM)
 
     def do_hide_overlay(self, a):
         return self.ws.adapter.set_overlay([])

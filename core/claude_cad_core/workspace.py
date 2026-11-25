@@ -140,13 +140,40 @@ class Workspace:
 
     def add_annotation(self, tokens: List[str], text: str, actor: str, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if not text.strip():
-            raise WorkspaceError("bad_request", "A note needs some text.")
+            raise WorkspaceError("bad_request", "Type your note first.")
         record = {"id": new_id(), "kind": "annotation", "text": text.strip(), "author": actor,
                   "status": "open", "created": now()}
         record.update(extra or {})
         saved = self._put(record, tokens)
         self._changed()
         return saved
+
+    def annotate(self, tokens: List[str], kind: str, text: str, extra: Optional[Dict[str, Any]], actor: str) -> Dict[str, Any]:
+        """One call for every kind of annotation: a plain note, or a note already classified by its author.
+
+        kind is 'note' (unclassified), 'keepout', or one of the colour kinds (change, lock, interface, fit,
+        label, intent, question). A classified annotation made by the TPM is confirmed at once; a lock or
+        keep-out is enforced at once.
+        """
+        if kind == "note":
+            return self.add_annotation(tokens, text, actor)
+        parse_type = "lock" if kind == "keepout" else kind
+        if parse_type not in colors.KINDS:
+            raise WorkspaceError("bad_request", f"Unknown annotation type '{kind}'.")
+        if parse_type == "lock" and not tokens:
+            raise WorkspaceError("no_selection", "Select the geometry to lock first.")
+        text = text.strip() or {"lock": "Do not change", "keepout": "Keep this volume empty"}.get(kind, "")
+        if not text:
+            raise WorkspaceError("bad_request", "Type the annotation text first.")
+        note = self.add_annotation(tokens, text, actor)
+        parse = {"type": parse_type, "text": text}
+        if kind == "keepout":
+            parse["mode"] = "keepout"
+        for key in ("accessory", "fit_class"):
+            if (extra or {}).get(key):
+                parse[key] = extra[key]
+        saved = self.save_interpretation(note["id"], [parse], actor)
+        return dict(note, parses=saved["parses"], read_as=saved["read_as"])
 
     def add_measurement(self, token_a: str, token_b: str, note: str, actor: str, save: bool = True) -> Dict[str, Any]:
         result = self.adapter.measure(token_a, token_b)
@@ -173,9 +200,12 @@ class Workspace:
                 raise WorkspaceError("bad_request", f"Parse type must be one of {list(colors.KINDS)}.")
         tokens = annotation.get("tokens", [])
         for old in self.records("parse"):
-            if old.get("annotation_id") == annotation_id and old.get("status") == "suggested":
+            # A new reading replaces the same author's earlier one; it never removes the other party's.
+            if old.get("annotation_id") == annotation_id and old.get("by") == actor:
                 self._delete_with_links(old["id"])
-        status = "confirmed" if actor == "tpm" else "suggested"
+        # Reading the TPM's own note is not a proposal, so it needs no approval (they can still
+        # correct it). Only things Claude adds on its own initiative wait for an OK.
+        status = "confirmed" if actor == "tpm" or annotation.get("author") == "tpm" else "suggested"
         saved = []
         for parse in parses:
             record = {"id": new_id(), "kind": "parse", "annotation_id": annotation_id, "type": parse["type"],
@@ -186,7 +216,7 @@ class Workspace:
             saved.append(self._put(record, tokens))
             if parse["type"] == "lock" and tokens:
                 self._add_lock(tokens, record["text"] or annotation["text"], parse.get("mode", "lock"),
-                               None, actor, parse_id=record["id"])
+                               None, actor, parse_id=record["id"], status=status)
         self._changed()
         return {"annotation_id": annotation_id, "parses": saved, "read_as": colors.describe_parses(saved)}
 
@@ -461,7 +491,7 @@ class Workspace:
         if not tokens:
             raise WorkspaceError("bad_request", "A region needs geometry.")
         if not str(fields.get("name", "")).strip():
-            raise WorkspaceError("bad_request", "A region needs a name.")
+            raise WorkspaceError("bad_request", "Type a name for this area first.")
         record = {"id": new_id(), "kind": "region", "created": now(), "source": actor,
                   "status": "confirmed" if actor == "tpm" else "suggested"}
         for key in ("name", "role", "function", "constraints", "accessory", "fit_class", "confidence"):
@@ -508,7 +538,7 @@ class Workspace:
         elif envelope:
             placed = self.adapter.insert_reference_box(f"REF {accessory['name']}", envelope)
         else:
-            raise WorkspaceError("no_model", "This accessory has no STEP model and no length/width/height yet.")
+            raise WorkspaceError("no_model", "This part has no 3D model and no length, width and height yet.")
         tokens = placed.get("tokens", [])
         self._put({"id": new_id(), "kind": "accessory_ref", "accessory": accessory["id"], "name": accessory["name"],
                    "created": now()}, tokens)
@@ -605,7 +635,7 @@ class Workspace:
     def add_rule(self, text: str, actor: str) -> Dict[str, Any]:
         """A standing project rule. Claude's are proposals until the TPM confirms."""
         if not text.strip():
-            raise WorkspaceError("bad_request", "A rule needs some text.")
+            raise WorkspaceError("bad_request", "Type the instruction first.")
         rule = {"id": new_id(), "text": text.strip(), "by": actor, "time": now(),
                 "status": "active" if actor == "tpm" else "proposed"}
         self.store().append("rules", rule)
@@ -641,7 +671,7 @@ class Workspace:
     def compare_revision(self) -> Dict[str, Any]:
         baseline = self.store().get("baseline")
         if not baseline:
-            raise WorkspaceError("no_baseline", "No revision to compare. Call start_revision first.")
+            raise WorkspaceError("no_baseline", "There is nothing to compare yet: no copy has been made for Claude to work on.")
         result = diff_bodies(baseline["bodies"], self.adapter.bodies(True))
         result["baseline_time"] = baseline["time"]
         self.store().set("last_compare", {k: result[k] for k in ("bodies_added", "bodies_removed", "bodies_changed",
@@ -751,17 +781,17 @@ class Workspace:
         if approve:
             blockers = []
             if store.get("edit"):
-                blockers.append("an edit is still open")
+                blockers.append("Claude is still in the middle of a change")
             verify = self.verify_locks()
             if verify["violations"]:
-                blockers.append(f"{len(verify['violations'])} locked entit(ies) changed")
+                blockers.append(f"{len(verify['violations'])} protected item(s) were changed (see the Check tab)")
             if verify["keepout_intrusions"]:
-                blockers.append(f"{len(verify['keepout_intrusions'])} keepout(s) occupied")
+                blockers.append(f"{len(verify['keepout_intrusions'])} space(s) that must stay empty have something in them")
             wrong = [r for r in self.records("review") if r.get("severity") == "wrong" and r.get("status") != "closed"]
             if wrong:
-                blockers.append(f"{len(wrong)} 'wrong' comment(s) not closed")
+                blockers.append(f"{len(wrong)} comment(s) marked Wrong are still open")
             if blockers:
-                raise WorkspaceError("blocked", "Cannot approve: " + "; ".join(blockers) + ".")
+                raise WorkspaceError("blocked", "Can't approve yet: " + "; ".join(blockers) + ".")
         review.update({"state": "approved" if approve else "sent_back", "decided": now()})
         store.set("review", review)
         self._changed()

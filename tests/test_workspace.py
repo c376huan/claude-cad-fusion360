@@ -33,13 +33,13 @@ def test_note_is_neutral_until_interpreted(tmp_path):
         {"type": "lock", "text": "top face"},
     ], "claude")
     assert out["read_as"].startswith("Read as: ⛔ top face")
-    assert all(p["status"] == "suggested" for p in out["parses"])
-    # lock outranks the other readings for colour, and is shown lighter while unconfirmed
+    # reading the TPM's own note needs no approval
+    assert all(p["status"] == "confirmed" for p in out["parses"])
     note_item = next(i for i in adapter.overlay if i["record_id"] == note["id"])
-    assert note_item["rgb"] == colors.KINDS["lock"]["rgb"]
-    assert note_item["opacity"] == colors.OPACITY["suggested"]
+    assert note_item["rgb"] == colors.KINDS["lock"]["rgb"]  # lock outranks the other readings for colour
+    assert note_item["opacity"] == colors.OPACITY["confirmed"]
     # a lock reading creates an enforced lock straight away
-    assert [l["status"] for l in ws.state()["locks"]] == ["suggested"]
+    assert [l["status"] for l in ws.state()["locks"]] == ["confirmed"]
     assert "refresh" in adapter.panel_events
 
 
@@ -51,7 +51,7 @@ def test_claude_cannot_confirm_reject_or_delete(tmp_path):
                  lambda: ws.delete(note["id"], "claude"), lambda: ws.correct(parse["id"], {"type": "intent"}, "claude")):
         with refuse("tpm_only"):
             call()
-    assert ws.confirm(parse["id"], "tpm")["status"] == "confirmed"
+    assert parse["status"] == "confirmed"
     assert [t["text"] for t in ws.state()["tasks"]] == ["thicken"]
     ws.resolve(parse["id"], "now 3 mm", "claude")
     assert ws.state()["tasks"] == []
@@ -62,10 +62,16 @@ def test_reinterpreting_replaces_suggestions_and_tpm_can_correct(tmp_path):
     note = ws.add_annotation(["b1"], "why is this here?", "tpm")
     ws.save_interpretation(note["id"], [{"type": "change", "text": "remove"}], "claude")
     parse = ws.save_interpretation(note["id"], [{"type": "intent", "text": "wondering"}], "claude")["parses"][0]
-    assert len(ws.records("parse")) == 1
+    assert len(ws.records("parse")) == 1  # Claude's new reading replaces its earlier one
     fixed = ws.correct(parse["id"], {"type": "question"}, "tpm")
     assert fixed["type"] == "question" and fixed["status"] == "confirmed"
     assert len(ws.state()["questions"]) == 1
+    # a reading of Claude's own note is a proposal, so it does wait for an OK, and re-reading replaces it
+    own = ws.add_annotation(["b1"], "I think this wall is thin", "claude")
+    ws.save_interpretation(own["id"], [{"type": "question", "text": "thin?"}], "claude")
+    again = ws.save_interpretation(own["id"], [{"type": "intent", "text": "thin wall"}], "claude")["parses"]
+    assert again[0]["status"] == "suggested"
+    assert len([p for p in ws.records("parse") if p["annotation_id"] == own["id"]]) == 1
 
 
 def test_measurement_and_parameter_rule(tmp_path):
@@ -441,6 +447,33 @@ def test_calibration_from_a_measured_hole(tmp_path):
     assert "error -0.15 mm" in ws.decisions()[-1]["reason"]
     with refuse("bad_request"):
         ws.record_print_measurement(5.0, 50.0, "tpm")
+
+
+def test_one_call_annotates_any_kind(tmp_path):
+    ws, adapter = make(tmp_path)
+    assert ws.annotate(["b1"], "note", "look at this", None, "tpm").get("parses") is None
+    lock = ws.annotate(["b1/f2+"], "lock", "", None, "tpm")  # one click, no text needed
+    assert lock["text"] == "Do not change" and lock["parses"][0]["status"] == "confirmed"
+    assert [(l["mode"], l["status"]) for l in ws.state()["locks"]] == [("lock", "confirmed")]
+    ws.start_revision("claude")
+    with refuse("locked"):
+        ws.begin_edit("x", ["b1/f2+"], "claude")
+    fit = ws.annotate(["b1/f0+"], "interface", "servo seats here", {"accessory": "mg996r-servo", "fit_class": "slip"}, "tpm")
+    assert (fit["parses"][0]["accessory"], fit["parses"][0]["fit_class"]) == ("mg996r-servo", "slip")
+    assert ws.annotate(["b1"], "keepout", "", None, "tpm")["parses"][0]["mode"] == "keepout"
+    assert sorted(l["mode"] for l in ws.state()["locks"]) == ["keepout", "lock"]
+    assert ws.annotate([], "change", "make it 5 mm longer", None, "tpm")["tokens"] == []
+    assert len(ws.state()["tasks"]) == 1
+    for bad in (lambda: ws.annotate(["b1"], "change", " ", None, "tpm"), lambda: ws.annotate([], "lock", "", None, "tpm"),
+                lambda: ws.annotate(["b1"], "bogus", "x", None, "tpm")):
+        with pytest.raises(WorkspaceError):
+            bad()
+    # deleting the annotation removes the lock it created
+    ws.delete(lock["id"], "tpm")
+    assert [l["mode"] for l in ws.state()["locks"]] == ["keepout"]
+    # Claude's classified annotations are suggestions; its locks are still enforced
+    theirs = ws.annotate(["b1/f1+"], "lock", "", None, "claude")
+    assert theirs["parses"][0]["status"] == "suggested" and len(ws.state()["locks"]) == 2
 
 
 def test_overlay_puts_locks_first_and_hover_passes_its_colour(tmp_path):

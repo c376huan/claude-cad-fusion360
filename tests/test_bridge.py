@@ -161,7 +161,7 @@ def test_the_whole_workflow_through_the_tools(fusion):
                                                    {"type": "fit", "text": "servo", "fit_class": "slip"}])["data"]
     assert "✏️ lengthen +5 mm" in read["read_as"]
     change = read["parses"][0]
-    tpm.call("confirm", {"id": change["id"]})
+    assert change["status"] == "confirmed"  # their own note: no approval step
 
     # Build: refused on the original, refused on locked geometry, allowed otherwise
     with pytest.raises(ToolError, match="start_revision"):
@@ -219,9 +219,9 @@ def test_hand_calc_and_inbox_tools(fusion):
 
 def test_panel_api_uses_the_selection_and_refuses_unknown_actions(fusion):
     tpm = PanelApi(Workspace(fusion))
-    with pytest.raises(WorkspaceError, match="Select something"):
+    with pytest.raises(WorkspaceError, match="Click part of your model"):
         tpm.call("add_note", {"text": "x"})
-    with pytest.raises(WorkspaceError, match="Select 2"):
+    with pytest.raises(WorkspaceError, match="Click 2 things"):
         tpm.call("measure", {})
     assert tpm.call("add_note", {"text": "about the whole design", "whole": True})["tokens"] == []
     fusion.selection = ["b1/f0-", "b1/f0+"]
