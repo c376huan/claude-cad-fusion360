@@ -37,6 +37,8 @@ PROJECT_ATTR = "project_id"
 COPY_ATTR = "working_copy"
 MM = 10.0
 MAX_FACES_PER_BODY = 3000
+HIGHLIGHT_RGB = [255, 170, 0]
+TINT_OFFSET_CM = 0.003  # 0.03 mm: enough to sit cleanly on the surface, too little to see
 DEFAULT_TIMEOUT_S = 30.0
 SLOW_TIMEOUT_S = {"start_revision": 170.0, "export_step": 110.0, "import_step": 110.0, "interference": 110.0}
 
@@ -180,6 +182,7 @@ class FusionHost:
         self._app = app
         self._notify = notify
         self._overlay_groups: List[Any] = []
+        self._focus_group: Any = None
 
     # ------------------------------------------------------------ helpers
 
@@ -242,24 +245,73 @@ class FusionHost:
     def describe(self, tokens: List[str]) -> List[Dict[str, Any]]:
         return [describe_entity(entity) for token in tokens for entity in self._find(token)[:1]]
 
-    def highlight(self, tokens: List[str]) -> Dict[str, Any]:
-        selections = self._ui.activeSelections
-        selections.clear()
+    def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None) -> Dict[str, Any]:
+        """Show only these entities tinted, hiding the other tints while it lasts.
+
+        Drawn as depth-correct graphics rather than by selecting, so nothing shows through
+        the geometry in front of it and the user's own selection is left alone.
+        """
+        self._clear_focus()
+        if not tokens:
+            return {"highlighted": 0, "missing": []}
+        colour = rgb if (isinstance(rgb, list) and len(rgb) == 3) else HIGHLIGHT_RGB
+        group = self._design().rootComponent.customGraphicsGroups.add()
+        self._focus_group = group
+        effect = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(colour[0], colour[1], colour[2], 235))
         highlighted, missing = 0, []
         for token in tokens:
-            added = False
-            for entity in self._find(token):
-                if _try(lambda entity=entity: selections.add(entity)):
-                    added = True
-            if added:
+            drawn = False
+            for entity in self._find(token)[:1]:
+                drawn = self._tint(group, entity, effect)
+            if drawn:
                 highlighted += 1
             else:
                 missing.append(token)
+        for base in self._overlay_groups:
+            _try(lambda base=base: setattr(base, "isVisible", False))
+        _try(lambda: self._app.activeViewport.refresh())
         return {"highlighted": highlighted, "missing": missing}
 
     def clear_highlight(self) -> Dict[str, Any]:
-        self._ui.activeSelections.clear()
+        self._clear_focus()
+        _try(lambda: self._app.activeViewport.refresh())
         return {"cleared": True}
+
+    def _clear_focus(self) -> None:
+        if self._focus_group is not None:
+            _try(lambda: self._focus_group.deleteMe())
+            self._focus_group = None
+        for base in self._overlay_groups:
+            _try(lambda base=base: setattr(base, "isVisible", True))
+
+    def _tint(self, group: Any, entity: Any, effect: Any) -> bool:
+        """Draw one entity in a colour without it showing through nearer geometry.
+
+        Faces and bodies are drawn as their own display mesh pushed out a hair along the
+        surface normals, with ordinary depth testing. (Drawing "always on top" avoids
+        flicker but makes hidden geometry bleed through whatever is in front.)
+        """
+        kind = _short_type(entity)
+        graphic = None
+        if kind in ("BRepFace", "BRepBody"):
+            mesh = _try(lambda: entity.meshManager.displayMeshes.bestMesh)
+            if mesh is None or not mesh.nodeCount:
+                return False
+            coords = list(mesh.nodeCoordinatesAsDouble)
+            normals = list(mesh.normalVectorsAsDouble)
+            for i in range(len(coords)):
+                coords[i] += normals[i] * TINT_OFFSET_CM
+            indices = list(mesh.nodeIndices)
+            graphic = _try(lambda: group.addMesh(adsk.fusion.CustomGraphicsCoordinates.create(coords), indices, normals, indices))
+        elif kind == "BRepEdge":
+            graphic = _try(lambda: group.addCurve(entity.geometry))
+        elif kind.startswith("Sketch") and hasattr(entity, "worldGeometry"):
+            graphic = _try(lambda: group.addCurve(entity.worldGeometry))
+        if graphic is None:
+            return False
+        _try(lambda: setattr(graphic, "color", effect))
+        _try(lambda: setattr(graphic, "weight", 3))
+        return True
 
     # ------------------------------------------------------------ records (attributes)
 
@@ -558,36 +610,26 @@ class FusionHost:
         self._overlay_groups = []
 
     def set_overlay(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Colour geometry with custom graphics. Nothing in the design itself is changed."""
+        """Tint geometry with custom graphics. Nothing in the design itself is changed."""
+        self._clear_focus()
         self._clear_overlay()
         if not items:
             _try(lambda: self._app.activeViewport.refresh())
             return {"drawn": 0}
         group = self._design().rootComponent.customGraphicsGroups.add()
         self._overlay_groups.append(group)
-        manager = adsk.fusion.TemporaryBRepManager.get()
-        drawn = 0
+        drawn, seen = 0, set()
         for item in items:
             red, green, blue = item["rgb"]
             alpha = int(255 * float(item.get("opacity", 0.6)))
             effect = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(red, green, blue, alpha))
             for token in item.get("tokens", []):
+                if token in seen:
+                    continue  # one tint per entity: stacked tints muddy the colour
                 for entity in self._find(token)[:1]:
-                    kind = _short_type(entity)
-                    graphic = None
-                    if kind in ("BRepFace", "BRepBody"):
-                        copy = _try(lambda entity=entity: manager.copy(entity))
-                        graphic = _try(lambda: group.addBRepBody(copy)) if copy else None
-                    elif kind == "BRepEdge":
-                        graphic = _try(lambda entity=entity: group.addCurve(entity.geometry))
-                    elif kind.startswith("Sketch") and hasattr(entity, "worldGeometry"):
-                        graphic = _try(lambda entity=entity: group.addCurve(entity.worldGeometry))
-                    if graphic is None:
-                        continue
-                    _try(lambda: setattr(graphic, "color", effect))
-                    _try(lambda: setattr(graphic, "weight", 3))
-                    _try(lambda: setattr(graphic, "depthPriority", 1))
-                    drawn += 1
+                    if self._tint(group, entity, effect):
+                        seen.add(token)
+                        drawn += 1
         _try(lambda: self._app.activeViewport.refresh())
         return {"drawn": drawn}
 

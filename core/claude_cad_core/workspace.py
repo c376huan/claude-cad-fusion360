@@ -797,8 +797,10 @@ class Workspace:
 
         def add(record, rgb, state):
             if record.get("tokens"):
+                # When several records share geometry the adapter shows one tint: the most important first.
+                rank = {"lock": 0, "review": 1, "annotation": 2, "region": 3}.get(record.get("kind"), 4)
                 items.append({"tokens": record["tokens"], "rgb": rgb, "opacity": table["opacity"].get(state, 0.6),
-                              "record_id": record["id"]})
+                              "record_id": record["id"], "rank": rank})
 
         for record in records:
             kind, state = record.get("kind"), record.get("status", "confirmed")
@@ -810,11 +812,13 @@ class Workspace:
                 else:
                     add(record, table["note"]["rgb"], state)
             elif kind == "region":
-                add(record, table["kinds"]["interface" if record.get("accessory") else "label"]["rgb"], state)
+                if state != "suggested" or record.get("source") != "rule":  # untinted until confirmed: rule guesses are numerous
+                    add(record, table["kinds"]["interface" if record.get("accessory") else "label"]["rgb"], state)
             elif kind == "lock":
                 add(record, table["kinds"]["lock"]["rgb"], state)
             elif kind == "review" and record.get("status") != "closed":
                 add(record, table["review"][record["severity"]]["rgb"], "confirmed")
+        items.sort(key=lambda item: item["rank"])
         self.adapter.set_overlay(items)
         return items
 

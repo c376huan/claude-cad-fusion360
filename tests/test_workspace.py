@@ -428,3 +428,18 @@ def test_thin_wall_needs_material_between_and_overlap():
     facing = [{"token": "a", "type": "plane", "normal": [0, 0, 1], "point_mm": [0, 0, 0], "bbox_mm": [0, 0, 0, 5, 5, 0]},
               {"token": "b", "type": "plane", "normal": [0, 0, -1], "point_mm": [0, 0, 1], "bbox_mm": [0, 0, 1, 5, 5, 1]}]
     assert thin_walls(facing, 2) == []
+
+
+def test_overlay_puts_locks_first_and_hover_passes_its_colour(tmp_path):
+    from claude_cad_core.panel import PanelApi
+    ws, adapter = make(tmp_path)
+    ws.save_region(["b1/f2+"], {"name": "Top"}, "tpm")
+    ws.add_annotation(["b1/f2+"], "a note", "tpm")
+    ws.add_lock(["b1/f2+"], "keep", "lock", None, "tpm")
+    assert [i["rank"] for i in adapter.overlay] == [0, 2, 3]  # the lock's red wins on shared geometry
+    assert adapter.overlay[0]["rgb"] == colors.KINDS["lock"]["rgb"]
+    api = PanelApi(ws)
+    adapter.selection = ["b1/f0-"]
+    api.call("highlight", {"tokens": ["b1/f2+"], "rgb": [1, 2, 3]})
+    assert adapter.highlighted == ["b1/f2+"] and adapter.highlight_rgb == [1, 2, 3]
+    assert adapter.selection == ["b1/f0-"]  # highlighting never changes what the user has selected

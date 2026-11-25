@@ -75,9 +75,10 @@ class MemoryAdapter:
         items = self.describe(self.selection)
         return {"document": self.document, "units": "mm", "count": len(items), "items": items}
 
-    def highlight(self, tokens: List[str]) -> Dict[str, Any]:
+    def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None) -> Dict[str, Any]:
         entities = self._entities()
         self.highlighted = [t for t in tokens if t in entities]
+        self.highlight_rgb = rgb
         return {"highlighted": len(self.highlighted), "missing": [t for t in tokens if t not in entities]}
 
     def clear_highlight(self) -> Dict[str, Any]:

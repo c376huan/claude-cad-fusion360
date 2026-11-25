@@ -40,7 +40,7 @@ class PanelApi:
         return self.ws.adapter.get_selection()
 
     def do_highlight(self, a):
-        return self.ws.adapter.highlight(a.get("tokens", []))
+        return self.ws.adapter.highlight(a.get("tokens", []), a.get("rgb"))
 
     def do_clear_highlight(self, a):
         return self.ws.adapter.clear_highlight()
@@ -54,6 +54,9 @@ class PanelApi:
     # --- brief
     def do_add_note(self, a):
         return self.ws.add_annotation([] if a.get("whole") else self._tokens(a), a.get("text", ""), TPM)
+
+    def do_hide_overlay(self, a):
+        return self.ws.adapter.set_overlay([])
 
     def do_measure(self, a):
         tokens = self._tokens(a, 2)
