@@ -339,7 +339,8 @@ def test_review_cycle(tmp_path):
         ws.submit_for_review("x", [{"requirement": "r", "status": "done"}], "claude")
     out = ws.submit_for_review("Lengthened by 5 mm", [{"requirement": "5 mm longer", "status": "met", "notes": "40 to 45"}], "claude")
     changed = out["compare"]["bodies_changed"][0]
-    assert changed["volume_change_mm3"] == 1000 and "b1/f0+" in changed["faces_changed"]
+    assert changed["volume_change_mm3"] == 1000 and changed["faces_changed"] > 0
+    assert "b1/f0+" in ws.compare_revision()["bodies_changed"][0]["faces_changed"]  # full detail on request
     assert {c["check"] for c in out["checks"]} >= {"fit classes", "locks", "keepouts", "build volume", "interference"}
 
     with refuse("tpm_only"):
@@ -455,3 +456,15 @@ def test_overlay_puts_locks_first_and_hover_passes_its_colour(tmp_path):
     api.call("highlight", {"tokens": ["b1/f2+"], "rgb": [1, 2, 3]})
     assert adapter.highlighted == ["b1/f2+"] and adapter.highlight_rgb == [1, 2, 3]
     assert adapter.selection == ["b1/f0-"]  # highlighting never changes what the user has selected
+
+
+def test_checks_stay_short_for_many_identical_bodies(tmp_path):
+    bodies = [box_body(f"c{i}", f"Cubie {i}", [i * 20, 0, 0, i * 20 + 18, 18, 18]) for i in range(27)]
+    bodies.append(box_body("big", "Too long", [0, 100, 0, 300, 110, 10]))
+    ws, _ = make(tmp_path, bodies)
+    checks = ws.run_checks()
+    assert len(checks) <= 8                                   # one line per check, not one per body
+    volume = next(c for c in checks if c["check"] == "build volume")
+    assert volume["status"] == "fail" and volume["detail"].startswith("1 of 28 bodies") and volume["tokens"] == ["big"]
+    assert next(c for c in checks if c["check"] == "overhangs")["detail"] == "All 28 bodies pass"
+    assert "last_checks" not in ws.context_bundle()           # the brief does not carry old check output

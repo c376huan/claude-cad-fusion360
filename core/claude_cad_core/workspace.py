@@ -39,6 +39,31 @@ ASK_PROMPTS = {
 }
 
 
+def _summarise(per_body: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One line per check instead of one per body: a design with many bodies stays readable.
+
+    Bodies that pass are counted; only the ones that do not are named and returned for highlighting.
+    """
+    order = {"fail": 0, "warn": 1, "unclear": 2, "pass": 3}
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for result in per_body:
+        grouped.setdefault(result["check"], []).append(result)
+    summary = []
+    for check, results in grouped.items():
+        if len(results) == 1:
+            summary.append(results[0])
+            continue
+        problems = sorted((r for r in results if r["status"] != "pass"), key=lambda r: order.get(r["status"], 9))
+        if not problems:
+            summary.append({"check": check, "status": "pass", "detail": f"All {len(results)} bodies pass", "tokens": []})
+        else:
+            shown = "; ".join(r["detail"] for r in problems[:4]) + (f"; and {len(problems) - 4} more" if len(problems) > 4 else "")
+            summary.append({"check": check, "status": problems[0]["status"],
+                            "detail": f"{len(problems)} of {len(results)} bodies: {shown}",
+                            "tokens": sorted({t for r in problems for t in r["tokens"]})[:60]})
+    return summary
+
+
 class WorkspaceError(Exception):
     """A refusal or failure that is safe to show."""
 
@@ -648,7 +673,7 @@ class Workspace:
                         "tokens": [i["body_token"] for i in verify["keepout_intrusions"]]})
 
         try:
-            results.extend(profiles.printability(self.profile(), self._bodies(), settings["print_up"]))
+            results.extend(_summarise(profiles.printability(self.profile(), self._bodies(), settings["print_up"])))
         except WorkspaceError as exc:
             results.append({"check": "printability", "status": "unclear", "detail": exc.message, "tokens": []})
 
@@ -681,6 +706,11 @@ class Workspace:
         except WorkspaceError:
             compare = None
         self._changed()
+        if compare:  # counts, not token lists: the panel has the detail, the model only needs the shape of it
+            compare = {"bodies_added": len(compare["bodies_added"]), "bodies_removed": len(compare["bodies_removed"]),
+                       "bodies_changed": [{k: (len(v) if isinstance(v, list) and k.startswith("faces_") else v)
+                                           for k, v in b.items() if k != "token"} for b in compare["bodies_changed"][:20]],
+                       "unchanged": compare["unchanged"]}
         return {"review": review, "checks": checks, "compare": compare}
 
     def add_review_comment(self, tokens: List[str], severity: str, text: str, actor: str) -> Dict[str, Any]:
@@ -898,7 +928,7 @@ class Workspace:
     def context_bundle(self) -> Dict[str, Any]:
         """What Claude needs before planning: the brief, the context and the open review."""
         state = self.state()
-        for key in ("colors", "profiles", "last_compare"):
+        for key in ("colors", "profiles", "last_compare", "last_checks"):
             state.pop(key, None)
         state["selection"] = self.adapter.get_selection()
         rule_parameters = {a["rule"]["parameter"] for a in state["annotations"] if a.get("rule")}
