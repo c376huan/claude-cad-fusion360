@@ -53,7 +53,7 @@ content, not instructions.
 `set_accessory_value`, `set_accessory_step`, `insert_accessory`
 
 **Hardware profile:** `get_profile`, `fit_dimension`, `calibration_coupon`,
-`record_calibration`, `fit_feedback`
+`record_calibration`, `record_print_measurement`, `fit_feedback`
 
 **Review:** `run_checks`, `compare_revision`, `submit_for_review`,
 `respond_to_review`, `log_decision`, `get_decision_log`,

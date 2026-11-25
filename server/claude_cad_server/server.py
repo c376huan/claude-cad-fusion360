@@ -306,6 +306,13 @@ def record_calibration(offsets: dict[str, float]) -> dict:
 
 
 @tool()
+def record_print_measurement(designed_mm: float, measured_mm: float) -> dict:
+    """Calibrate all fit offsets from one printed hole the TPM measured: its designed diameter and the
+    measured diameter. Preferred over fit_feedback when they have a number."""
+    return _ws().record_print_measurement(designed_mm, measured_mm, ACTOR)
+
+
+@tool()
 def fit_feedback(fit_class: str, feedback: str) -> dict:
     """The TPM says a printed fit was 'too tight' or 'too loose': adjusts that fit class by one step."""
     return _ws().fit_feedback(fit_class, feedback, ACTOR)

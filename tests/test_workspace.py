@@ -430,6 +430,18 @@ def test_thin_wall_needs_material_between_and_overlap():
     assert thin_walls(facing, 2) == []
 
 
+def test_calibration_from_a_measured_hole(tmp_path):
+    ws, _ = make(tmp_path)
+    # a 5.00 mm hole printed at 4.85 mm: holes come out 0.15 mm small, so every gap grows by 0.15
+    out = ws.record_print_measurement(5.0, 4.85, "tpm")
+    assert out["error_mm"] == -0.15 and out["offset_change_mm"] == 0.15
+    assert out["fits"]["slip"]["offset_mm"] == 0.3 and out["fits"]["press"]["offset_mm"] == 0.1
+    assert out["fits"]["slip"]["calibrated"] and out["fits"]["heat_set"]["offset_mm"] is None
+    assert "error -0.15 mm" in ws.decisions()[-1]["reason"]
+    with refuse("bad_request"):
+        ws.record_print_measurement(5.0, 50.0, "tpm")
+
+
 def test_overlay_puts_locks_first_and_hover_passes_its_colour(tmp_path):
     from claude_cad_core.panel import PanelApi
     ws, adapter = make(tmp_path)

@@ -542,6 +542,17 @@ class Workspace:
         self._changed()
         return profile
 
+    def record_print_measurement(self, designed_mm: float, measured_mm: float, actor: str) -> Dict[str, Any]:
+        """Calibrate every fit from one printed hole: its designed size and its measured size."""
+        profile = self.profile()
+        result = self._wrap(lambda: profiles.apply_print_measurement(profile, designed_mm, measured_mm))
+        self.profile_library.save(profile)
+        self._log_decision({"what": "fit offsets", "value": result["offset_change_mm"], "unit": "mm",
+                            "reason": f"printed hole designed {designed_mm:g} mm measured {measured_mm:g} mm "
+                                      f"(error {result['error_mm']:+g} mm)"}, actor)
+        self._changed()
+        return dict(result, fits=profile["fits"])
+
     def fit_feedback(self, fit_class: str, feedback: str, actor: str) -> Dict[str, Any]:
         profile = self._wrap(lambda: profiles.fit_feedback(self.profile(), fit_class, feedback))
         self.profile_library.save(profile)

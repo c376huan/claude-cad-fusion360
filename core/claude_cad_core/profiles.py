@@ -106,6 +106,26 @@ def record_calibration(profile: Dict[str, Any], offsets: Dict[str, float]) -> Di
     return profile
 
 
+def apply_print_measurement(profile: Dict[str, Any], designed_mm: float, measured_mm: float) -> Dict[str, Any]:
+    """Calibrate from one measured hole: designed diameter versus what the printer produced.
+
+    A hole that prints small (the usual case) has a negative error, and every
+    numeric fit offset is raised by that amount to compensate.
+    """
+    for value in (designed_mm, measured_mm):
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+            raise ProfileError("Designed and measured sizes must be positive numbers in mm.")
+    error = round(float(measured_mm) - float(designed_mm), 3)
+    if abs(error) > 2.0:
+        raise ProfileError("That is more than 2 mm out. Check both numbers are for the same hole.")
+    for fit in profile.get("fits", {}).values():
+        if fit.get("offset_mm") is not None:
+            fit.update({"offset_mm": round(fit["offset_mm"] - error, 3), "calibrated": True, "calibrated_on": now()})
+    profile.setdefault("measurements", []).append(
+        {"designed_mm": designed_mm, "measured_mm": measured_mm, "error_mm": error, "time": now()})
+    return {"error_mm": error, "offset_change_mm": round(-error, 3)}
+
+
 def fit_feedback(profile: Dict[str, Any], fit_class: str, feedback: str) -> Dict[str, Any]:
     """'too tight' loosens the fit by one step, 'too loose' tightens it."""
     fits = profile.get("fits", {})

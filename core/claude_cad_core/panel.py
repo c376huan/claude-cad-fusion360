@@ -140,6 +140,9 @@ class PanelApi:
     def do_record_calibration(self, a):
         return self.ws.record_calibration({k: float(v) for k, v in a.get("offsets", {}).items()}, TPM)
 
+    def do_print_measurement(self, a):
+        return self.ws.record_print_measurement(float(a["designed_mm"]), float(a["measured_mm"]), TPM)
+
     def do_fit_feedback(self, a):
         return self.ws.fit_feedback(a["fit_class"], a["feedback"], TPM)
 
