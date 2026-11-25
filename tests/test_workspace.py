@@ -449,6 +449,20 @@ def test_calibration_from_a_measured_hole(tmp_path):
         ws.record_print_measurement(5.0, 50.0, "tpm")
 
 
+def test_start_from_a_description(tmp_path):
+    ws, _ = make(tmp_path, [])  # an empty design
+    with refuse("bad_request"):
+        ws.ask_claude("build", "  ", "tpm")
+    with refuse("tpm_only"):
+        ws.ask_claude("build", "a bracket", "claude")
+    ws.ask_claude("build", "bracket for an MG996R servo, 3 mm walls, two M3 holes", "tpm")
+    note = ws.state()["annotations"][0]
+    assert note["text"].startswith("bracket for an MG996R") and note["tokens"] == [] and note["origin"] == "description"
+    request = ws.read_inbox("claude")[0]
+    assert request["kind"] == "build" and "Wait for my go-ahead" in request["prompt"]
+    assert request["prompt"].endswith("Description: bracket for an MG996R servo, 3 mm walls, two M3 holes")
+
+
 def test_one_call_annotates_any_kind(tmp_path):
     ws, adapter = make(tmp_path)
     assert ws.annotate(["b1"], "note", "look at this", None, "tpm").get("parses") is None

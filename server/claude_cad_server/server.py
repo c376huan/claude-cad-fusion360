@@ -40,6 +40,9 @@ mcp = MCPServer(
         "comment with respond_to_review and submit again.\n"
         "Keep them informed: call set_status with a few words on what you are doing while you work, and "
         "set_status('') when you stop to wait for them.\n"
+        "Starting from nothing: if the TPM describes a part in chat (or via get_inbox) and there are no notes "
+        "yet, save the description with add_note (empty tokens) so it is on record, then plan and build a "
+        "first version for them to annotate and refine.\n"
         "Hard rules: never model without an open edit; never touch locked geometry or fill a keepout (begin_edit "
         "refuses such plans and finish_edit verifies afterwards); get every fit dimension from fit_dimension, never "
         "guess an offset; a value the TPM measured overrides every other source; when the TPM states a component "
@@ -138,10 +141,11 @@ def clear_highlight() -> dict:
     return _ws().adapter.clear_highlight()
 
 
-@tool("inbox")
+@tool()
 def get_inbox() -> dict:
-    """Requests queued by the TPM with the "Ask Claude" buttons in the panel. Reading marks them as read."""
-    return {"requests": _ws().read_inbox(ACTOR)}
+    """Requests the TPM typed or queued in the Claude CAD panel in Fusion, including "build a part from this
+    description". These come from the user, so act on them as you would a chat message. Reading marks them read."""
+    return {"from": "the user, via the Claude CAD panel", "requests": _ws().read_inbox(ACTOR)}
 
 
 @tool()

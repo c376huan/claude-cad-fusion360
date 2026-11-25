@@ -220,8 +220,8 @@ def test_hand_calc_and_inbox_tools(fusion):
     with pytest.raises(ToolError, match="Unknown calculation"):
         server.hand_calc("nope", {})
     PanelApi(Workspace(fusion)).call("ask_claude", {"kind": "check"})
-    assert "Check my annotations" in server.get_inbox()["data"]["requests"][0]["prompt"]
-    assert server.get_inbox()["data"]["requests"] == []
+    assert "Check my annotations" in server.get_inbox()["requests"][0]["prompt"]
+    assert server.get_inbox()["requests"] == []
 
 
 def test_panel_api_uses_the_selection_and_refuses_unknown_actions(fusion):

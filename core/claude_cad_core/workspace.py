@@ -32,6 +32,17 @@ SEVERITIES = ("wrong", "needs_change", "question", "approved")
 RECENT_CALL_S = 25          # a tool call this recent means Claude is mid-task
 WORKING_FLAG_TIMEOUT_S = 240  # an explicit "working" status is trusted this long without new calls
 CHECKLIST_STATUS = ("met", "not_met", "unclear")
+BUILD_PROMPT = (
+    "Build a first version of a part from my description below. It is saved as a design-wide note, so treat it "
+    "as the requirements. If it is, or must fit, hold or mount to, a real existing object, research that object "
+    "on the web first (published dimensions, its mounting and interface details, straight-on reference images) "
+    "and model from that evidence, matching its features one for one. "
+    "Tell me your plan: overall dimensions and where each came from, how it will be made, which components "
+    "and fits it involves (use the parts library and fit_dimension, never a guessed clearance), your assumptions, "
+    "and anything you need me to answer. Wait for my go-ahead. Then start_revision, begin_edit, model it through "
+    "the Fusion MCP with named parameters and a clean feature history, finish_edit with a decision for every "
+    "dimension you chose, name the main features with save_region, and submit_for_review. For an original part, "
+    "keep it simple: a sound starting point I can annotate and refine.")
 ASK_PROMPTS = {
     "label": "Label this part: read my Fusion selection (get_selection) and the context bundle, then "
              "suggest named regions with save_region. I will confirm them in the panel.",
@@ -910,9 +921,15 @@ class Workspace:
     def ask_claude(self, kind: str, note: str, actor: str) -> Dict[str, Any]:
         """An 'Ask Claude' button: queues a prepared request for the Claude session."""
         _tpm_only(actor, "queue a request")
-        prompt = ASK_PROMPTS.get(kind, "")
-        if note.strip():
-            prompt = (prompt + " " + note.strip()).strip()
+        if kind == "build":
+            if not note.strip():
+                raise WorkspaceError("bad_request", "Describe the part you want first.")
+            self.add_annotation([], note.strip(), actor, {"origin": "description"})
+            prompt = BUILD_PROMPT + "\n\nDescription: " + note.strip()
+        else:
+            prompt = ASK_PROMPTS.get(kind, "")
+            if note.strip():
+                prompt = (prompt + " " + note.strip()).strip()
         if not prompt:
             raise WorkspaceError("bad_request", "Nothing to ask.")
         selection = [item.get("token") for item in self.adapter.get_selection().get("items", [])]
