@@ -29,9 +29,30 @@ class PanelApi:
         if not tokens:
             tokens = [i["token"] for i in self.ws.adapter.get_selection().get("items", []) if i.get("token")]
         if len(tokens) < need:
-            raise WorkspaceError("no_selection", "Click part of your model first (a face, edge or body)." if need == 1
-                                 else f"Click {need} things in your model first (hold Shift or Cmd to pick more than one).")
+            raise WorkspaceError("no_selection", "Pick part of your model first: a face, edge, corner or body." if need == 1
+                                 else f"Pick {need} things in your model first (hold Shift or Cmd to pick more than one).")
         return tokens
+
+    def _used(self, a: Dict[str, Any]) -> None:
+        """A note was made from the selection: clear it, as a finished Fusion command does."""
+        clear = getattr(self.ws.adapter, "clear_selection", None)
+        if clear is not None and not a.get("tokens"):
+            clear()
+
+    # --- picking faces, edges, corners or whole bodies in the model
+    def do_pick(self, a):
+        start = getattr(self.ws.adapter, "start_pick", None)
+        if start is None:
+            raise WorkspaceError("unsupported", "Picking by kind works inside Fusion.")
+        return start(str(a.get("level", "")))
+
+    def do_stop_pick(self, a):
+        stop = getattr(self.ws.adapter, "stop_pick", None)
+        return stop() if stop is not None else {"picking": None}
+
+    def do_clear_selection(self, a):
+        clear = getattr(self.ws.adapter, "clear_selection", None)
+        return clear() if clear is not None else {"cleared": False}
 
     # --- state
     def do_state(self, a):
@@ -64,8 +85,11 @@ class PanelApi:
 
     def do_annotate(self, a):
         tokens = [] if a.get("whole") else self._tokens(a)
-        return self.ws.annotate(tokens, a.get("kind", "note"), a.get("text", ""),
-                                {"accessory": a.get("accessory"), "fit_class": a.get("fit_class")}, TPM)
+        result = self.ws.annotate(tokens, a.get("kind", "note"), a.get("text", ""),
+                                  {"accessory": a.get("accessory"), "fit_class": a.get("fit_class")}, TPM)
+        if tokens:
+            self._used(a)
+        return result
 
     def do_hide_overlay(self, a):
         return self.ws.adapter.set_overlay([])
@@ -100,7 +124,10 @@ class PanelApi:
         mode = a.get("mode", "lock")
         box = a.get("box_mm")
         tokens = a.get("tokens") or ([] if box else self._tokens(a))
-        return self.ws.add_lock(tokens, a.get("reason", ""), mode, box, TPM)
+        result = self.ws.add_lock(tokens, a.get("reason", ""), mode, box, TPM)
+        if tokens:
+            self._used(a)
+        return result
 
     def do_remove_lock(self, a):
         return self.ws.remove_lock(a["id"], TPM)
@@ -179,6 +206,8 @@ class PanelApi:
         comment = self.ws.add_review_comment(tokens, a.get("severity", "needs_change"), a.get("text", ""), TPM)
         if a.get("save_as_rule") and a.get("text"):
             self.ws.add_rule(a["text"], TPM)
+        if tokens:
+            self._used(a)
         return comment
 
     def do_close_review_comment(self, a):

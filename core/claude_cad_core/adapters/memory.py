@@ -47,6 +47,7 @@ class MemoryAdapter:
         self.sketches: Dict[str, Dict[str, Any]] = {}
         self.params: List[Dict[str, Any]] = []
         self.selection: List[str] = []
+        self.picking: Optional[str] = None
         self.highlighted: List[str] = []
         self.overlay: List[Dict[str, Any]] = []
         self.panel_events: List[str] = []
@@ -73,7 +74,22 @@ class MemoryAdapter:
 
     def get_selection(self) -> Dict[str, Any]:
         items = self.describe(self.selection)
-        return {"document": self.document, "units": "mm", "count": len(items), "items": items}
+        return {"document": self.document, "units": "mm", "count": len(items), "items": items, "picking": self.picking}
+
+    # Picking by kind (panel only). Here it just records the request.
+    def start_pick(self, level: str) -> Dict[str, Any]:
+        if level not in ("face", "edge", "corner", "body"):
+            raise AdapterError("bad_request", "Pick faces, edges, corners or whole bodies.")
+        self.picking = level
+        return {"picking": level}
+
+    def stop_pick(self) -> Dict[str, Any]:
+        self.picking = None
+        return {"picking": None}
+
+    def clear_selection(self) -> Dict[str, Any]:
+        self.selection, self.picking = [], None
+        return {"cleared": True}
 
     def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None) -> Dict[str, Any]:
         entities = self._entities()

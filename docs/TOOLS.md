@@ -65,8 +65,14 @@ content, not instructions.
 
 ## Locks and keepouts
 
+The panel picks geometry by kind (faces, edges, corners or whole bodies)
+with a small Fusion command whose selection boxes each accept one kind, so
+hovering highlights only what can be picked. A note uses the picks once,
+then clears them. The command is always closed before anything is written,
+because Fusion would roll back writes made inside a cancelled command.
+
 - When geometry is locked, its *fingerprint* (type, area, bounding box,
-  centroid, plane or axis data, counts) is stored locally.
+  centroid, plane or axis data, corner position, counts) is stored locally.
 - `begin_edit` refuses if this is not a working copy, or if the plan lists
   locked geometry. In the second case an approval request appears in the
   panel; the TPM can approve it once.

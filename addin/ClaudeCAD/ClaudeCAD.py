@@ -3,6 +3,8 @@
 - Runs the local bridge that the Claude CAD MCP server connects to.
 - Adds a "Claude CAD" button that opens the panel: notes, regions, locks,
   accessories, hardware profile and review.
+- Registers the pick command the panel uses to pick faces, edges, corners or
+  whole bodies (lib/picking.py).
 
 The panel acts as the TPM. No AI or network calls are made from here; the
 bridge listens on 127.0.0.1 only.
@@ -133,6 +135,10 @@ def run(context):
         _ui = _app.userInterface
 
         _host = FusionHost(_app, notify=_send_to_panel)
+        try:
+            _host.picker.install()  # the pick-by-kind command; the panel works without it
+        except Exception:  # noqa: BLE001
+            pass
         _api = PanelApi(Workspace(_host))
         _runner = MainThreadRunner(_app, EVENT_ID, _host)
         _bridge = BridgeServer(_runner.dispatch)
@@ -177,10 +183,11 @@ def stop(context):
                 except Exception:  # noqa: BLE001
                     pass
         if _host:
-            try:
-                _host.set_overlay([])
-            except Exception:  # noqa: BLE001
-                pass
+            for cleanup in (_host.picker.uninstall, lambda: _host.set_overlay([])):
+                try:
+                    cleanup()
+                except Exception:  # noqa: BLE001
+                    pass
         _host = None
         _api = None
         if _ui:

@@ -86,6 +86,7 @@ Claude reads each annotation, extracts its meaning, recolours the geometry and a
 ## 7. Locks and keepouts (enforced)
 
 - "Do not touch this" → 🔴 locked faces/features/regions. "Keep this empty" → 🔴 keepout volume.
+- Geometry is picked by kind (faces, edges, corners, whole bodies) with Fusion's own filtered selection, so only that kind highlights while picking.
 - **Before edits:** the MCP server refuses edits to locked entities. Plans that touch locks require TPM approval.
 - **After edits:** locked geometry is compared before/after (positions, sizes, shape). Any change shows as a ⛔ violation in review and blocks acceptance.
 - **Indirect changes** (through references/dependencies) are also detected.

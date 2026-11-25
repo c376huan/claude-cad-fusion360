@@ -19,6 +19,11 @@ and with detail=True a ``faces`` list of {token, **fingerprint}.
 Records are JSON dicts with at least {id, kind}. The adapter stores each record
 on the entities given by ``tokens`` (or on the document when empty) and returns
 them from ``list_records`` with current ``tokens`` and ``entities`` added.
+
+The panel may also call ``start_pick(level)``, ``stop_pick()`` and
+``clear_selection()`` on an adapter that has them (picking geometry of one
+kind: face, edge, corner or body). They are for the person at the panel only
+and are not forwarded over the bridge.
 """
 
 from __future__ import annotations

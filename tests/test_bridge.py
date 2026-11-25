@@ -226,9 +226,9 @@ def test_hand_calc_and_inbox_tools(fusion):
 
 def test_panel_api_uses_the_selection_and_refuses_unknown_actions(fusion):
     tpm = PanelApi(Workspace(fusion))
-    with pytest.raises(WorkspaceError, match="Click part of your model"):
+    with pytest.raises(WorkspaceError, match="Pick part of your model"):
         tpm.call("add_note", {"text": "x"})
-    with pytest.raises(WorkspaceError, match="Click 2 things"):
+    with pytest.raises(WorkspaceError, match="Pick 2 things"):
         tpm.call("measure", {})
     assert tpm.call("add_note", {"text": "about the whole design", "whole": True})["tokens"] == []
     fusion.selection = ["b1/f0-", "b1/f0+"]
