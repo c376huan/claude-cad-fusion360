@@ -164,12 +164,19 @@ def test_the_whole_workflow_through_the_tools(fusion):
     assert change["status"] == "confirmed"  # their own note: no approval step
 
     # Build: refused on the original, refused on locked geometry, allowed otherwise
+    with pytest.raises(ToolError, match="propose_change"):
+        server.begin_edit("lengthen", ["b1/f0+"])           # Claude must ask first
+    proposal = server.propose_change("Lengthen the end by 5 mm", ["40 -> 45 mm, slip fit pocket"])["data"]
+    with pytest.raises(ToolError, match="still waiting"):
+        server.begin_edit("lengthen", ["b1/f0+"])
+    tpm.call("decide_proposal", {"id": proposal["id"], "approve": True})
     with pytest.raises(ToolError, match="start_revision"):
         server.begin_edit("lengthen", ["b1/f0+"])
     server.start_revision()
     with pytest.raises(ToolError, match="locked geometry"):
         server.begin_edit("trim the top", ["b1/f2+"])
     server.begin_edit("lengthen", ["b1/f0+"])
+    assert tpm.call("activity", {})["working"] is True
     target = server.fit_dimension(40.7, "slip", "hole", "pocket length", change["id"])
     assert target["target_mm"] == 40.85
     fusion.model[0] = box_body("b1", "Bracket", [0, 0, 0, 45, 20, 10])  # "modelling": also stretches the locked top

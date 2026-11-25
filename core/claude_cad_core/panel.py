@@ -37,6 +37,12 @@ class PanelApi:
     def do_state(self, a):
         return self.ws.state()
 
+    def do_activity(self, a):
+        return self.ws.activity()
+
+    def do_decide_proposal(self, a):
+        return self.ws.decide_proposal(a["id"], bool(a.get("approve")), TPM)
+
     def do_selection(self, a):
         return self.ws.adapter.get_selection()
 

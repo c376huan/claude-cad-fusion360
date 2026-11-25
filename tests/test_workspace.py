@@ -491,6 +491,63 @@ def test_overlay_puts_locks_first_and_hover_passes_its_colour(tmp_path):
     assert adapter.selection == ["b1/f0-"]  # highlighting never changes what the user has selected
 
 
+def test_claude_asks_before_changing_and_notes_show_when_claude_has_read_them(tmp_path):
+    ws, _ = make(tmp_path)
+    ws.add_annotation(["b1"], "make it longer", "tpm")
+    assert ws.state()["annotations"][0]["seen"] is False      # red light
+    ws.context_bundle()
+    assert ws.state()["annotations"][0]["seen"] is True       # green light
+    ws.add_annotation(["b1"], "and wider", "tpm")
+    assert [a["seen"] for a in ws.state()["annotations"]] == [True, False]
+
+    with refuse("needs_go_ahead"):
+        ws.require_go_ahead("lengthen", False, "claude")
+    proposal = ws.propose_change("Lengthen the bracket by 5 mm", ["40 -> 45 mm"], "claude")
+    assert ws.state()["proposals"][0]["status"] == "pending"
+    with pytest.raises(WorkspaceError, match="still waiting"):
+        ws.require_go_ahead("lengthen", False, "claude")
+    with refuse("tpm_only"):
+        ws.decide_proposal(proposal["id"], True, "claude")
+    ws.decide_proposal(proposal["id"], True, "tpm")
+    assert ws.require_go_ahead("lengthen", False, "claude")["approved"] == "panel"
+    ws.submit_for_review("done", [], "claude")
+    assert ws.state()["proposals"] == []                       # one approval covers one piece of work
+    with refuse("needs_go_ahead"):
+        ws.require_go_ahead("more", False, "claude")
+    assert ws.require_go_ahead("more", True, "claude")["approved"] == "chat"
+    assert "approved in chat" in ws.decisions()[-1]["reason"].lower()
+    # a new proposal replaces an unanswered one, and a declined one does not allow work
+    ws.propose_change("first idea", [], "claude")
+    second = ws.propose_change("second idea", [], "claude")
+    assert [p["summary"] for p in ws.state()["proposals"]] == ["second idea"]
+    ws.decide_proposal(second["id"], False, "tpm")
+    with refuse("needs_go_ahead"):
+        ws.require_go_ahead("x", False, "claude")
+
+
+def test_activity_shows_when_claude_is_working(tmp_path):
+    ws, _ = make(tmp_path)
+    assert ws.activity()["working"] is False and ws.activity()["age_s"] is None
+    ws.touch("get_selection")
+    assert ws.activity()["working"] is True and ws.activity()["tool"] == "get_selection"
+    ws.set_status("Building the cube", "claude")
+    assert ws.activity()["label"] == "Building the cube"
+    ws.set_status("", "claude")
+    assert ws.activity()["working"] is False                   # saying it has stopped takes effect at once
+    ws.touch("measure")
+    assert ws.activity()["working"] is True                    # and the next tool call shows it working again
+    ws.store().update("activity", {}, lambda a: a.__setitem__("last", "2020-01-01T00:00:00Z"))
+    assert ws.activity()["working"] is False                   # stale: no calls for a long time
+    ws.ask_claude("check", "", "tpm")
+    assert ws.activity()["inbox_unread"] == 1
+    ws.read_inbox("claude")
+    assert ws.activity()["working"] is True and ws.activity()["label"] == "Reading your request"
+    ws.start_revision("claude")
+    ws.store().update("activity", {}, lambda a: a.update({"last": "2020-01-01T00:00:00Z", "working": False}))
+    ws.begin_edit("lengthen", [], "claude")
+    assert ws.activity()["working"] is True and ws.activity()["editing"] == "lengthen"   # an open edit always counts
+
+
 def test_checks_stay_short_for_many_identical_bodies(tmp_path):
     bodies = [box_body(f"c{i}", f"Cubie {i}", [i * 20, 0, 0, i * 20 + 18, 18, 18]) for i in range(27)]
     bodies.append(box_body("big", "Too long", [0, 100, 0, 300, 110, 10]))

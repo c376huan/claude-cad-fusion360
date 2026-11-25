@@ -11,6 +11,7 @@ are refused for Claude here, so the rule holds however the call arrives.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -28,6 +29,8 @@ DEFAULT_SETTINGS = {
     "colors": {},
 }
 SEVERITIES = ("wrong", "needs_change", "question", "approved")
+RECENT_CALL_S = 25          # a tool call this recent means Claude is mid-task
+WORKING_FLAG_TIMEOUT_S = 240  # an explicit "working" status is trusted this long without new calls
 CHECKLIST_STATUS = ("met", "not_met", "unclear")
 ASK_PROMPTS = {
     "label": "Label this part: read my Fusion selection (get_selection) and the context bundle, then "
@@ -730,6 +733,8 @@ class Workspace:
         review = {"state": "in_review", "summary": summary, "submitted": now(),
                   "checklist": [{k: i.get(k, "") for k in ("requirement", "status", "notes", "request_id")} for i in checklist]}
         store.set("review", review)
+        store.update("proposals", [], lambda items: [dict(p, status="done") if p["status"] == "approved" else p for p in items])
+        self.touch("submit_for_review", working=False, label="")
         checks = self.run_checks()
         try:
             compare = self.compare_revision()
@@ -820,6 +825,86 @@ class Workspace:
         self._changed()
         return saved
 
+    # ------------------------------------------------------------ what Claude is doing
+
+    def touch(self, tool: str = "", working: Optional[bool] = None, label: Optional[str] = None) -> None:
+        """Record that Claude just did something, so the panel can show it is working."""
+        def change(activity):
+            activity["last"] = now()
+            if tool:
+                activity["tool"] = tool
+            if working is not None:
+                activity["working"] = working
+                # An explicit stop is not itself activity; the next tool call after it is.
+                activity["idle_since"] = activity["last"] if not working else ""
+            else:
+                activity["idle_since"] = ""
+            if label is not None:
+                activity["label"] = label
+        self.store().update("activity", {}, change)
+
+    def activity(self) -> Dict[str, Any]:
+        """Cheap to call often: is Claude working, waiting for the TPM, or idle?"""
+        store = self.store()
+        activity = store.get("activity", {})
+        age = None
+        if activity.get("last"):
+            then = datetime.strptime(activity["last"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            age = max(0, int((datetime.now(timezone.utc) - then).total_seconds()))
+        edit = store.get("edit")
+        stopped = bool(activity.get("idle_since")) and activity.get("idle_since") == activity.get("last")
+        recent = not stopped and age is not None and age < (WORKING_FLAG_TIMEOUT_S if activity.get("working") else RECENT_CALL_S)
+        return {"working": bool(edit) or recent, "age_s": age, "label": activity.get("label") or "",
+                "tool": activity.get("tool") or "", "editing": (edit or {}).get("description", ""),
+                "inbox_unread": len([i for i in store.get("inbox", []) if not i.get("read")]),
+                "stamp": activity.get("last", "")}
+
+    def mark_seen(self) -> None:
+        """Claude has read the brief: every current note has now been through Claude."""
+        ids = [r["id"] for r in self.records("annotation")]
+        self.store().update("seen", [], lambda seen: sorted(set(seen) | set(ids)))
+
+    # ------------------------------------------------------------ Claude asks before it changes things
+
+    def propose_change(self, summary: str, steps: List[str], actor: str) -> Dict[str, Any]:
+        """Claude's plan, put to the TPM for a go-ahead before any modelling."""
+        if not summary.strip():
+            raise WorkspaceError("bad_request", "A proposal needs a summary.")
+        proposal = {"id": new_id(), "summary": summary.strip(), "steps": [str(s) for s in (steps or [])][:12],
+                    "status": "pending", "by": actor, "time": now()}
+        def change(items):
+            return [p for p in items if p["status"] != "pending"] + [proposal]  # one open proposal at a time
+        self.store().update("proposals", [], change)
+        self._changed()
+        return proposal
+
+    def decide_proposal(self, proposal_id: str, approve: bool, actor: str) -> Dict[str, Any]:
+        _tpm_only(actor, "approve a proposed change")
+        store = self.store()
+        proposals = store.get("proposals", [])
+        for proposal in proposals:
+            if proposal["id"] == proposal_id and proposal["status"] == "pending":
+                proposal.update({"status": "approved" if approve else "declined", "decided": now()})
+                store.set("proposals", proposals)
+                self._changed()
+                return proposal
+        raise WorkspaceError("not_found", "No pending proposal with that id.")
+
+    def require_go_ahead(self, description: str, approved_in_chat: bool, actor: str) -> Dict[str, Any]:
+        """Before modelling: the TPM must have approved a proposal in the panel, or said so in chat."""
+        proposals = self.store().get("proposals", [])
+        approved = next((p for p in reversed(proposals) if p["status"] == "approved"), None)
+        if approved:
+            return {"approved": "panel", "proposal_id": approved["id"]}
+        if approved_in_chat:
+            self._log_decision({"what": "go-ahead", "value": "approved in chat", "reason": f"TPM approved in chat: {description}"}, actor)
+            return {"approved": "chat"}
+        pending = next((p for p in proposals if p["status"] == "pending"), None)
+        raise WorkspaceError("needs_go_ahead",
+            ("Your proposal is still waiting for the TPM's OK in the panel." if pending else
+             "Ask before changing the model: call propose_change with your plan and wait for the TPM's OK in the panel.")
+            + " If they have already told you to go ahead in chat, pass approved_in_chat=true.")
+
     # ------------------------------------------------------------ Claude <-> panel
 
     def ask_claude(self, kind: str, note: str, actor: str) -> Dict[str, Any]:
@@ -840,12 +925,15 @@ class Workspace:
         unread = [i for i in store.get("inbox", []) if not i.get("read")]
         if unread and actor == "claude":
             store.update("inbox", [], lambda items: [dict(i, read=True) for i in items])
+            self.touch("get_inbox", working=True, label="Reading your request")
             self._changed()
         return unread
 
     def set_status(self, text: str, actor: str) -> Dict[str, Any]:
         status = {"text": text[:200], "time": now(), "by": actor}
         self.store().set("status", status)
+        if actor == "claude":
+            self.touch("set_status", working=bool(text.strip()), label=text[:200])
         try:
             self.adapter.notify_panel("refresh")
         except Exception:  # noqa: BLE001
@@ -912,7 +1000,8 @@ class Workspace:
         for record in records:
             by_kind.setdefault(record.get("kind", ""), []).append(record)
         parses = by_kind.get("parse", [])
-        annotations = [self._with_parses(a, [p for p in parses if p.get("annotation_id") == a["id"]])
+        seen = set(store.get("seen", []))
+        annotations = [dict(self._with_parses(a, [p for p in parses if p.get("annotation_id") == a["id"]]), seen=a["id"] in seen)
                        for a in by_kind.get("annotation", [])]
         note_text = {a["id"]: a["text"] for a in annotations}
         open_parses = [dict(p, note=note_text.get(p.get("annotation_id"), "")) for p in parses
@@ -953,10 +1042,12 @@ class Workspace:
             "decisions": store.get("decisions", [])[-50:],
             "tests": store.get("tests", [])[-20:],
             "inbox_unread": len([i for i in store.get("inbox", []) if not i.get("read")]),
+            "proposals": [p for p in store.get("proposals", []) if p["status"] in ("pending", "approved")],
         }
 
     def context_bundle(self) -> Dict[str, Any]:
         """What Claude needs before planning: the brief, the context and the open review."""
+        self.mark_seen()
         state = self.state()
         for key in ("colors", "profiles", "last_compare", "last_checks"):
             state.pop(key, None)

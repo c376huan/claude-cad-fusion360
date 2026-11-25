@@ -29,12 +29,17 @@ MAX_TOKENS_PER_CALL = 200
 mcp = MCPServer(
     "claude-cad",
     instructions=(
-        "Claude CAD: you are the engineer, the user is the technical project manager (TPM). "
-        "Work in this order. 1 BRIEF: call get_context_bundle. 2 PLAN: restate what you understood, the "
-        "dimensions and fit classes you will use, your assumptions and questions, and wait for the TPM to agree. "
+        "Claude CAD: you are the engineer, the user is the technical project manager (TPM). Work with them like "
+        "a colleague. "
+        "Work in this order. 1 BRIEF: call get_context_bundle. 2 PLAN: record how you read each note with "
+        "save_interpretation (they do not need to approve your reading of their own notes), then ask permission "
+        "for what YOU intend to change or add with propose_change: plain summary, dimensions and fit classes, "
+        "assumptions. Put open questions to them in chat. Wait for their OK. "
         "3 BUILD: start_revision (never edit the original), then for every change begin_edit -> model with the "
         "Autodesk Fusion MCP -> finish_edit. 4 REVIEW: submit_for_review. 5 REVISE: address each open review "
         "comment with respond_to_review and submit again.\n"
+        "Keep them informed: call set_status with a few words on what you are doing while you work, and "
+        "set_status('') when you stop to wait for them.\n"
         "Hard rules: never model without an open edit; never touch locked geometry or fill a keepout (begin_edit "
         "refuses such plans and finish_edit verifies afterwards); get every fit dimension from fit_dimension, never "
         "guess an offset; a value the TPM measured overrides every other source; when the TPM states a component "
@@ -52,6 +57,19 @@ def _ws() -> Workspace:
     if _workspace is None:
         _workspace = Workspace(BridgeAdapter())
     return _workspace
+
+
+QUIET_TOOLS = {"set_status", "get_inbox", "submit_for_review"}  # these set the activity themselves
+
+
+def _heartbeat(tool_name: str) -> None:
+    """Let the panel show that Claude is working. Never fails a tool call."""
+    if tool_name in QUIET_TOOLS:
+        return
+    try:
+        _ws().touch(tool_name)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _limit(tokens: list[str]) -> list[str]:
@@ -72,6 +90,8 @@ def tool(source: Optional[str] = None) -> Callable:
                 raise ToolError(exc.message) from None
             except handcalc.CalcError as exc:
                 raise ToolError(str(exc)) from None
+            finally:
+                _heartbeat(fn.__name__)
             return wrap_untrusted(result, f"fusion:{source}") if source else result
 
         return mcp.tool()(wrapper)
@@ -189,11 +209,23 @@ def start_revision() -> dict:
     return _ws().start_revision(ACTOR)
 
 
+@tool("proposal")
+def propose_change(summary: str, steps: list[str] = []) -> dict:
+    """Ask the TPM's permission before you change or add anything to the model. summary: one or two plain
+    sentences on what you intend to build or change and why. steps: the main steps or dimensions, short.
+    It appears at the top of their panel with OK / No. Then stop and wait: do not model until they approve
+    there or tell you to go ahead in chat."""
+    return _ws().propose_change(summary, steps, ACTOR)
+
+
 @tool("edit")
-def begin_edit(description: str, touching_tokens: list[str]) -> dict:
+def begin_edit(description: str, touching_tokens: list[str], approved_in_chat: bool = False) -> dict:
     """Call before modelling. touching_tokens: every face, body, feature or sketch the change will modify.
-    Refused if it touches locked geometry (the TPM is asked to approve) or if this is not a working copy."""
-    return _ws().begin_edit(description, _limit(touching_tokens), ACTOR)
+    Refused unless the TPM approved your proposal in the panel (or pass approved_in_chat=true if they told you
+    to go ahead in chat), if it touches locked geometry, or if this is not a working copy."""
+    ws = _ws()
+    ws.require_go_ahead(description, approved_in_chat, ACTOR)
+    return ws.begin_edit(description, _limit(touching_tokens), ACTOR)
 
 
 @tool("edit")
