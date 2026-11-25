@@ -24,6 +24,13 @@ for _candidate in (os.path.join(_HERE, "vendor"), os.path.normpath(os.path.join(
     if os.path.isdir(os.path.join(_candidate, "claude_cad_core")) and _candidate not in sys.path:
         sys.path.insert(0, _candidate)
 
+if "pytest" not in sys.modules:
+    # Fusion keeps imported modules between runs; drop ours so Stop then Run loads the current code.
+    for _name, _module in list(sys.modules.items()):
+        _file = getattr(_module, "__file__", None) or ""
+        if _name.startswith("claude_cad_core") or _file.startswith(os.path.join(_HERE, "lib")):
+            del sys.modules[_name]
+
 from claude_cad_core.adapter import AdapterError  # noqa: E402
 from claude_cad_core.panel import PanelApi  # noqa: E402
 from claude_cad_core.workspace import Workspace, WorkspaceError  # noqa: E402

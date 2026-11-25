@@ -513,10 +513,11 @@ class FusionHost:
                     "note": "Already working in a copy."}
         document = self._app.activeDocument
         if not _try(lambda: document.isSaved, False) or _try(lambda: document.dataFile) is None:
-            raise AdapterError("unsaved", "Save this design to a Fusion project first, so a copy can be made of it.")
+            return self._adopt_empty_document(document)
         if _try(lambda: document.isModified, False):
             _try(lambda: document.save("Saved by Claude CAD before making a working copy"))
         base = re.sub(r"\s+v\d+$", "", document.name)
+        base = re.sub(r"\s*\(Claude rev [^)]*\)$", "", base)  # a copy of a copy keeps the original's name
         name = f"{base} (Claude rev {time.strftime('%m%d-%H%M')})"
         try:
             document.saveAs(name, document.dataFile.parentFolder, "Claude CAD working copy", "")
@@ -528,7 +529,34 @@ class FusionHost:
             raise AdapterError("copy_failed", "The copy was saved but Fusion did not switch to it. Open it, then try again.")
         self._design().rootComponent.attributes.add(
             GROUP, COPY_ATTR, json.dumps({"original": base, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}))
-        return {"document": active.name, "original": base, "is_working_copy": True}
+        # Save the marker with the copy. Unsaved, a crash would bring the copy back unmarked.
+        saved = bool(_try(lambda: active.save("Marked as a Claude CAD working copy"), False))
+        return {"document": active.name, "original": base, "is_working_copy": True, "marker_saved": saved}
+
+    def _adopt_empty_document(self, document: Any) -> Dict[str, Any]:
+        """A new, never-saved design with nothing in it has no original to protect, so it can
+        simply be saved and used as the working copy. Anything with content must be saved by
+        the user first, so their work exists untouched before Claude changes a copy of it."""
+        root = self._design().rootComponent
+        has_content = bool(self._solid_bodies()) or any(sk.sketchCurves.count for sk in root.sketches) or root.occurrences.count
+        if has_content:
+            raise AdapterError("unsaved", "Save this design to a Fusion project first, so a copy can be made of it.")
+        folder = _try(lambda: self._app.data.activeProject.rootFolder)
+        if folder is None:
+            raise AdapterError("unsaved", "Save this design to a Fusion project first (there is no active project to save into).")
+        name = f"Claude CAD part {time.strftime('%m%d-%H%M')}"
+        try:
+            document.saveAs(name, folder, "Created by Claude CAD from an empty design", "")
+        except Exception:  # noqa: BLE001
+            raise AdapterError("unsaved", "Fusion could not save the new design. Save it yourself (Cmd+S), then try again.") from None
+        active = self._app.activeDocument
+        if name not in _try(lambda: active.name, ""):
+            raise AdapterError("copy_failed", "The design was saved but Fusion did not switch to it. Open it, then try again.")
+        self._design().rootComponent.attributes.add(
+            GROUP, COPY_ATTR, json.dumps({"original": None, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "from_empty": True}))
+        saved = bool(_try(lambda: active.save("Marked as a Claude CAD working copy"), False))
+        return {"document": active.name, "original": None, "is_working_copy": True, "marker_saved": saved,
+                "note": "The design was empty and unsaved, so it was saved and is used directly."}
 
     def export_step(self, path: str) -> Dict[str, Any]:
         real = _under_state_dir(path)
