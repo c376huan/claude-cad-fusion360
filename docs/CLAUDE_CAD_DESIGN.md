@@ -50,7 +50,7 @@ Three things a good engineer needs:
 ## 4. Workflow: TPM to engineer
 
 1. **Brief:** the TPM annotates and writes the request.
-2. **Plan:** Claude restates its understanding, the dimensions and tolerances it will use, assumptions and questions. The TPM approves or corrects.
+2. **Plan:** Claude restates its understanding, the dimensions and tolerances it will use, assumptions and questions. For anything that is, or must fit, a real existing object, it first researches published dimensions, interface details and reference images, and shows where every dimension came from. The TPM approves or corrects.
 3. **Build:** the work happens on a new version/copy, never on the original.
 4. **Review:** the TPM critiques with the review tools (section 10).
 5. **Revise:** Claude addresses each open item until closure. Repeated corrections become saved project rules.

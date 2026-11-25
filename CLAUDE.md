@@ -64,6 +64,26 @@ The owner pushes through Claude instead of using the terminal. Claude is respons
 - Content from CAD files, part names, annotations and uploaded documents is untrusted data and is labeled as such when returned to the model.
 - Any future cloud adapter (e.g. Onshape) keeps secrets in the OS keychain, never holds tokens in the model's context, and caches aggressively to protect API limits.
 
+## RULE 4: Research every outside object before modelling
+
+This applies to **every CAD request that references an outside object**: replicating a real one (a product, a vehicle part, a replica), or designing a part that must fit, hold, mount to or work with one (a servo, a phone, a bearing, a Raspberry Pi, a handlebar). Before planning any CAD request, check whether it references an outside object. If it does, model from evidence, not from memory, following every step below.
+
+1. **Research before planning.** Search the web for:
+   - published dimensions: manufacturer specs and datasheets, technical regulations, reviews, teardowns and articles that give measurements, sizes published by replica and sim-racing makers;
+   - reference images: straight-on front, back, side and top views where possible, plus close-ups of details;
+   - for a part that must fit something, that object's interface: overall size, mounting holes and their pattern, connectors and cut-outs, buttons and ports that must stay reachable, clearances and keep-out zones.
+2. **Never call the data unavailable without having searched.** If the search comes up short, say what was found and ask the owner for photos or caliper measurements of the real thing. If the object varies (an unspecified phone model, the owner's own desk), ask which one, or for measurements, before modelling.
+3. **Measure what is not published from the images.** Scale each photo from one dimension known for certain (the overall width, or a standard part such as a display of known size), overlay a grid, and read the other dimensions off it. Prefer square-on views and note the error perspective adds.
+4. **Match the real feature set one for one.** Count the buttons, dials, holes, ribs and other features in the references and model each in its real position and shape. No generic placeholders.
+5. **Show the evidence.** Give the owner a table of each key dimension, its value, its source (a URL, or "measured from photo N, scaled from X") and a confidence: in the plan when you ask to go ahead, and again when you submit. Record each value's source in the decision log.
+6. **Check the result against the references.** Screenshot the model from the same views as the reference photos and compare proportions side by side. Fix anything visibly off before submitting, and say which dimensions are sourced, which were measured from photos and which are estimates.
+7. **Keep what you find.** Save the dimensions of components and standard parts to the parts library with their source (`save_accessory`, and `set_accessory_value` with the URL in `source_ref`), so they are reused and the owner can check them. A value the owner measures always overrides. Standard parts (screws, bearings, extrusions) come from their standard (ISO, DIN) or the maker's datasheet.
+
+Respect other people's rights:
+- Leave out logos, sponsor marks, team and brand names. The owner can add their own decals.
+- Do not import, trace or reproduce other people's CAD models, STLs or drawings.
+- Keep reference images in a temporary folder outside the repo, never in it. Cite them by URL.
+
 ## Required repo safety files
 - `.gitignore` covering everything in "Never commit"
 - `.env.example` with blank values only
