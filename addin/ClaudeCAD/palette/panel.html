@@ -41,8 +41,19 @@
   main { padding: 2px 12px 40px; }
   h2 { font-size: 13.5px; margin: 18px 0 2px; }
   .help { color: var(--dim); font-size: 12px; margin: 0 0 6px; }
-  #sel { margin: 10px 0 0; font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px dashed var(--line); }
+  #sel { margin: 6px 0 4px; font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px dashed var(--line); display: flex; gap: 6px; align-items: center; }
+  #sel .st { flex: 1; min-width: 0; overflow-wrap: anywhere; } #sel button.act { margin: 0; }
   #sel.has { border-style: solid; border-color: var(--accent); }
+  #sel.picking { border-style: solid; border-color: var(--accent); background: var(--soft); }
+  .picks { margin: 8px 0 0; font-size: 12px; color: var(--dim); }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 3px; }
+  .seg button { flex: 1 1 auto; border: 0; border-right: 1px solid var(--line); background: none; color: CanvasText; padding: 5px 3px; cursor: pointer; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+  .seg button:last-child { border-right: 0; } .seg button:hover { background: var(--soft); }
+  .seg button.on { background: var(--accent); color: #fff; font-weight: 600; }
+  .ico svg { width: 15px; height: 15px; display: block; }
+  @media (max-width: 330px) { .seg .ico { display: none; } }
+  .inline { display: flex; align-items: center; gap: 5px; } .inline input { width: 72px; flex: none; }
+  .dot.zone { background: transparent; border: 1.5px dashed; border-radius: 2px; }
   button, select, input, textarea { font: inherit; }
   button.act { padding: 5px 10px; margin: 3px 5px 3px 0; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; background: none; color: inherit; }
   button.act:hover { border-color: var(--accent); }
@@ -80,18 +91,18 @@
 </header>
 <main>
   <div id="error" role="alert"></div>
-  <div id="sel"></div>
   <div id="view"></div>
 </main>
 <script>
 (function () {
   'use strict';
   var TABS = ['Annotate', 'Parts', 'Printer', 'Check'];
-  var tab = 'Annotate', quiet = 0, A = null, dirty = false, S = null, selTokens = [], selText = '', part = null, partList = null, coupon = null;
-  var view = document.getElementById('view'), errorEl = document.getElementById('error'), selEl = document.getElementById('sel');
+  var tab = 'Annotate', A = null, dirty = false, S = null, selTokens = [], selText = '', picking = null, part = null, partList = null, coupon = null;
+  var view = document.getElementById('view'), errorEl = document.getElementById('error');
+  var selEl = document.createElement('div'); selEl.id = 'sel';  // what is picked; shown where you pick (Annotate and Check)
 
   // Plain words for the things Claude and the checks report.
-  var MEANS = { label: 'Feature name', interface: 'Interface (mates with a part)', change: 'Change request', lock: 'Locked (do not change)',
+  var MEANS = { label: 'Feature name', interface: 'Interface (mates with a part)', change: 'Change request', lock: 'Don’t touch (frozen)',
     intent: 'Design intent', question: 'Open question', fit: 'Fit / tolerance' };
   var FITS = { clearance: 'Clearance fit', slip: 'Slip fit', press: 'Press fit', heat_set: 'Heat-set insert' };
   var FITHELP = { clearance: 'Part drops in freely, with visible play. Use for screws and covers.',
@@ -99,10 +110,11 @@
     press: 'Part must be forced in and stays put. Use for bearings and pins.',
     heat_set: 'Hole for a brass insert melted into the plastic. Use the insert maker\u2019s hole size.' };
   var FROM = { measured: 'Measured by you', manufacturer_cad: 'Manufacturer CAD', datasheet: 'Datasheet', chat: 'Stated in chat' };
-  var CHECKS = { 'fit classes': 'Fit assigned to every interface', locks: 'Locked geometry unchanged', keepouts: 'Keep-out zones clear',
+  var CHECKS = { 'fit classes': 'Fit assigned to every interface', locks: 'Don’t touch geometry unchanged', keepouts: 'Keep-out zones empty',
     'build volume': 'Within build volume', 'minimum wall': 'Minimum wall thickness', overhangs: 'Overhang angle', interference: 'Interference between bodies',
     printability: 'Printability' };
   var COMMENT = { needs_change: 'Needs change', wrong: 'Wrong', question: 'Question', approved: 'Approved' };
+  var PLURAL = { Face: 'faces', 'Round face': 'round faces', Edge: 'edges', Corner: 'corners', Body: 'bodies', Component: 'components', Sketch: 'sketches' };
   var THING = { BRepFace: 'Face', BRepEdge: 'Edge', BRepBody: 'Body', BRepVertex: 'Corner', Sketch: 'Sketch', SketchLine: 'Sketch line', SketchCircle: 'Sketch circle',
     SketchArc: 'Sketch arc', SketchPoint: 'Sketch point', Occurrence: 'Component', Component: 'Component', Profile: 'Sketch region',
     plane: 'Face', cylinder: 'Round face', body: 'Body', sketch: 'Sketch', line: 'Sketch line' };
@@ -142,13 +154,16 @@
   function heading(title, help) { return [h('h2', null, title), help ? h('p', { class: 'help' }, help) : null]; }
   function more(label, nodes) { return h('details', null, h('summary', null, label), nodes); }
   var hoverTimer = null;
-  function hover(el, tokens, colour) {
-    if (!tokens || !tokens.length) return el;
+  function hover(el, tokens, colour, zones) {
+    tokens = tokens || []; zones = zones || [];
+    if (!tokens.length && !zones.length) return el;
     el.dataset.tokens = tokens.join(' ');
     // A short delay so sweeping the mouse down the list does not redraw for every card passed.
     el.addEventListener('mouseenter', function () {
       clearTimeout(hoverTimer);
-      hoverTimer = setTimeout(function () { call('highlight', { tokens: tokens, rgb: colour || null }).catch(function () {}); }, 90);
+      var args = { tokens: tokens, rgb: colour || null };
+      if (zones.length) args.zones = zones;  // a keep-out shows the space it reserves
+      hoverTimer = setTimeout(function () { call('highlight', args).catch(function () {}); }, 90);
     });
     el.addEventListener('mouseleave', function () { clearTimeout(hoverTimer); call('clear_highlight').catch(function () {}); });
     return el;
@@ -188,7 +203,10 @@
     else if (A && A.working) { state = 'working'; say = 'Claude is working' + ((A.label || A.editing) ? ' · ' + (A.label || A.editing) : ''); }
     else if (askCount()) { state = 'needs'; say = 'Claude is waiting for you · ' + askCount() + (askCount() === 1 ? ' thing needs' : ' things need') + ' your answer'; }
     else if (S.review && S.review.state === 'in_review') { state = 'needs'; say = 'Claude has finished · open the Check tab'; }
-    else if (S.last_verify && !S.last_verify.ok) { state = 'needs'; say = 'Locked geometry was changed · open the Check tab'; }
+    else if (S.last_verify && !S.last_verify.ok) {
+      state = 'needs';
+      say = (S.last_verify.violations.length ? 'Something marked Don’t touch was changed' : 'A keep-out zone has material in it') + ' · open the Check tab';
+    }
     else if ((A && A.inbox_unread) || S.inbox_unread) { state = 'sent'; say = 'Sent · now type in Claude: check my Claude CAD requests'; }
     box.className = state; text.textContent = say;
   }
@@ -196,19 +214,67 @@
   // ---------- Annotate: one bar for every kind of annotation, one list for everything on the model
   var TYPES = [
     { id: 'note', name: 'Note', add: 'Add note', hint: 'Free text. Claude works out what kind of requirement it is and shows you its interpretation to confirm.', ph: 'What should happen here? Requirements, constraints, intent.' },
-    { id: 'change', name: 'Change request', add: 'Add change request', hint: 'Something to modify. Becomes a task for Claude.', ph: 'e.g. thicken this wall to 3 mm' },
-    { id: 'lock', name: 'Don’t touch', add: 'Lock selection', quick: true, hint: 'Locks the selection. Claude’s plan is refused if it touches it, and it is re-measured after every edit.', ph: 'Reason (optional), e.g. mates with the frame' },
-    { id: 'keepout', kind: 'lock', name: 'Keep-out zone', add: 'Set keep-out zone', quick: true, hint: 'A volume no geometry may enter: cable route, tool access, sweep of a moving arm. Select a body that fills it.', ph: 'Reason (optional)' },
+    { id: 'change', name: 'Change request', add: 'Add change request', hint: 'Something to modify. Becomes a task for Claude.', ph: 'e.g. fillet these edges 2 mm, or thicken this wall to 3 mm' },
+    { id: 'lock', name: 'Don’t touch', add: 'Freeze what is picked', geometry: true,
+      hint: 'Freezes what exists. Claude may not move, resize or delete it, and it is re-measured after every edit.', ph: 'Reason (optional), e.g. mates with the frame' },
+    { id: 'keepout', name: 'Keep-out zone', add: 'Reserve this space', geometry: true, levels: ['face', 'body'],
+      hint: 'Reserves empty space. Claude may not put any material there. Pick a face to keep the space in front of it clear (a plug’s path, finger or tool room; for a hole, its bore and beyond), or a body that fills the space.',
+      ph: 'Reason (optional), e.g. USB plug goes in here' },
     { id: 'interface', name: 'Interface', add: 'Add interface', part: true, fit: true, hint: 'A component mates with this geometry. Choose the component and the fit so Claude sizes it correctly.', ph: 'e.g. servo body seats here' },
     { id: 'fit', name: 'Fit', add: 'Add fit', fit: true, hint: 'How tightly a mating part should fit this feature.', ph: 'e.g. 8 mm shaft runs in this bore' },
     { id: 'label', name: 'Name', add: 'Name selection', hint: 'Names a functional feature (pocket, boss, mounting face) so Claude knows what the region is for.', ph: 'e.g. servo pocket' },
     { id: 'intent', name: 'Intent', add: 'Add intent', hint: 'Why something is the way it is. Context for Claude’s decisions, not a task.', ph: 'e.g. kept thin so the clip can flex' },
     { id: 'question', name: 'Question', add: 'Add question', hint: 'Something Claude must answer before it builds.', ph: 'e.g. is this wall thick enough for an M3 insert?' }
   ];
-  var active = 'note', armed = false, draft = '', descDraft = '', pickPart = '', pickFit = '';
+  var active = 'note', draft = '', descDraft = '', pickPart = '', pickFit = '', clearMm = '10';
   function typeOf(id) { return TYPES.filter(function (t) { return t.id === id; })[0] || TYPES[0]; }
-  function colourFor(id) { return id === 'note' ? S.colors.note.rgb : S.colors.kinds[typeOf(id).kind || id].rgb; }
-  function dot(id) { var d = h('span', { class: 'dot' }); d.style.background = rgb(colourFor(id)); return d; }
+  function colourFor(id) { return id === 'note' ? S.colors.note.rgb : S.colors.kinds[id].rgb; }
+  // Don't touch is a solid dot (material); a keep-out zone a dashed outline (empty space).
+  function dot(id, hollow) {
+    var d = h('span', { class: 'dot' + (hollow || id === 'keepout' ? ' zone' : '') });
+    if (hollow || id === 'keepout') d.style.borderColor = rgb(colourFor(id)); else d.style.background = rgb(colourFor(id));
+    return d;
+  }
+
+  // ---------- picking: Fusion's own selection, limited to one kind of geometry while you pick
+  var LEVELS = [
+    { id: 'face', name: 'Faces', tip: 'Pick faces: only faces highlight as you hover.' },
+    { id: 'edge', name: 'Edges', tip: 'Pick edges: only edges highlight as you hover.' },
+    { id: 'corner', name: 'Corners', tip: 'Pick corners (vertices): only corners highlight as you hover.' },
+    { id: 'body', name: 'Whole body', tip: 'Pick whole bodies: click anywhere on one to take all of it.' }
+  ];
+  var CUBE = '<path d="M8 1.5L14.5 5v6.5L8 15l-6.5-3.5V5zM1.5 5L8 8.5 14.5 5M8 8.5V15" fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round" opacity=".55"/>';
+  var ICONS = {  // fixed markup, never CAD text
+    face: '<svg viewBox="0 0 16 16">' + CUBE + '<path d="M1.5 5L8 8.5V15l-6.5-3.5z" fill="currentColor" opacity=".85"/></svg>',
+    edge: '<svg viewBox="0 0 16 16">' + CUBE + '<path d="M8 8.5V15" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg>',
+    corner: '<svg viewBox="0 0 16 16">' + CUBE + '<circle cx="8" cy="8.5" r="2.4" fill="currentColor"/></svg>',
+    body: '<svg viewBox="0 0 16 16"><path d="M8 1.5L14.5 5 8 8.5 1.5 5z" fill="currentColor" opacity=".5"/><path d="M1.5 5L8 8.5V15l-6.5-3.5z" fill="currentColor" opacity=".9"/><path d="M8 8.5L14.5 5v6.5L8 15z" fill="currentColor" opacity=".7"/></svg>'
+  };
+  function levelName(id) { return (LEVELS.filter(function (l) { return l.id === id; })[0] || { name: '' }).name; }
+  function pickRow(allowed) {
+    allowed = allowed || ['face', 'edge', 'corner', 'body'];
+    return h('div', { class: 'picks' }, 'Pick in the model', h('div', { class: 'seg' }, LEVELS.filter(function (l) { return allowed.indexOf(l.id) >= 0; }).map(function (l) {
+      var icon = h('span', { class: 'ico' }); icon.innerHTML = ICONS[l.id];
+      return h('button', { class: picking === l.id ? 'on' : '', title: l.tip, on: { click: function () { pick(l.id); } } }, icon, l.name);
+    })));
+  }
+  function pick(level) { call('pick', { level: level }).then(function (r) { picking = r.picking; fail(); readSelection(true); }, fail); }
+  function stopPick() { call('stop_pick').then(function () { picking = null; readSelection(true); }, fail); }
+  function clearPicks() { call('clear_selection').then(function () { readSelection(true); }, fail); }
+  // "2 edges and 1 corner on “Bracket”"
+  function summarise(items) {
+    if (items.length === 1 && items[0].type === 'BRepBody') return 'Body' + (items[0].name ? ' “' + items[0].name + '”' : '');
+    var counts = {}, order = [], bodies = {};
+    items.forEach(function (i) {
+      var k = THING[i.type] || THING[i.geometry] || 'Item';
+      if (!counts[k]) { counts[k] = 0; order.push(k); }
+      counts[k]++;
+      if (i.body) bodies[i.body] = true;
+    });
+    var on = Object.keys(bodies);
+    return order.map(function (k) { return counts[k] === 1 ? '1 ' + k.toLowerCase() : counts[k] + ' ' + (PLURAL[k] || k.toLowerCase() + 's'); }).join(' and ') +
+      (on.length === 1 ? ' on “' + on[0] + '”' : on.length > 1 ? ' on ' + on.length + ' bodies' : '');
+  }
   function fitSelect(value, onchange) {
     var sel = h('select', null, [h('option', { value: '' }, 'Fit…')].concat(Object.keys((S.profile && S.profile.fits) || {}).map(function (n) {
       return h('option', { value: n, selected: n === value ? 'selected' : null }, FITS[n] || n);
@@ -218,13 +284,17 @@
   }
   function addAnnotation(extra) {
     var args = { kind: active, text: draft, accessory: pickPart, fit_class: pickFit };
+    if (active === 'keepout') args.clear_mm = Number(clearMm);
     for (var k in (extra || {})) args[k] = extra[k];
-    return call('annotate', args).then(function () { draft = ''; fail(); return load(); }, fail);
+    return call('annotate', args).then(function () { draft = ''; fail(); return load().then(function () { readSelection(true); }); }, fail);
   }
   function annotateBar() {
     var t = typeOf(active);
     var chips = h('div', { class: 'chips' }, TYPES.map(function (x) {
-      var b = h('button', { class: 'chip' + (x.id === active ? ' on' : ''), title: x.hint, on: { click: function () { active = x.id; armed = false; fail(); render(); } } }, dot(x.id), x.name);
+      var b = h('button', { class: 'chip' + (x.id === active ? ' on' : ''), title: x.hint, on: { click: function () {
+        active = x.id; fail();
+        if (x.levels && picking && x.levels.indexOf(picking) < 0) pick(x.levels[0]); else render();  // keep-outs: faces or bodies only
+      } } }, dot(x.id), x.name);
       if (x.id === active) b.style.borderColor = rgb(colourFor(x.id));
       return b;
     }));
@@ -239,20 +309,19 @@
       extras.push(ps);
     }
     if (t.fit) extras.push(fitSelect(pickFit, function (v) { pickFit = v; }));
-    var quick = null;
-    if (t.quick) {
-      var box = h('input', { type: 'checkbox' }); box.checked = armed;
-      box.addEventListener('change', function () { armed = box.checked; });
-      quick = h('label', { class: 'dim' }, box, ' Apply to everything I click in the model');
+    if (t.id === 'keepout') {
+      var dist = h('input', { type: 'number', min: '0.1', step: '0.5', value: clearMm, title: 'For a picked face. A picked body reserves the space it fills.' });
+      dist.addEventListener('input', function () { clearMm = dist.value; });
+      extras.push(h('label', { class: 'dim inline' }, 'Keep clear for', dist, 'mm in front of a picked face'));
     }
-    return h('div', { class: 'bar' }, chips, h('div', { class: 'dim' }, t.hint), text,
+    return h('div', { class: 'bar' }, chips, h('div', { class: 'dim' }, t.hint), pickRow(t.levels), selEl, text,
       extras.length ? h('div', { class: 'row' }, extras) : null,
-      btn(t.add, function () { addAnnotation(); }, 'primary big'), quick,
+      btn(t.add, function () { addAnnotation(); }, 'primary big'),
       more('More', flat([
-        t.quick ? null : btn('Apply to the whole design instead of the selection', function () { addAnnotation({ whole: true }); }, 'small'),
+        t.geometry ? null : btn('Apply to the whole design instead of the selection', function () { addAnnotation({ whole: true }); }, 'small'),
         btn('Record measurement between two selected entities', function () { act('measure', { text: draft }); }, 'small'),
         h('p', { class: 'help' }, 'Constraint on a named parameter, e.g. “must stay ≥ 2 mm”. Type it above, choose the parameter:'), parameterRule(),
-        h('p', { class: 'help' }, 'Keep-out zone as a box in model coordinates, mm: min X, Y, Z then max X, Y, Z:'), boxForm(),
+        h('p', { class: 'help' }, 'Keep-out zone typed as a box in model coordinates, mm: min X, Y, Z then max X, Y, Z:'), boxForm(),
         btn('Detect features automatically (holes, pockets, bosses…)', function () { act('detect_regions'); }, 'small'),
         h('div', { class: 'qs' }, 'Colours on the model: ', btn('Show', function () { call('refresh_overlay').then(function () { fail(); }, fail); }, 'small'),
           btn('Hide', function () { call('hide_overlay').then(function () { fail(); }, fail); }, 'small')),
@@ -291,11 +360,38 @@
     el.appendChild(o.light || light(''));
     el.appendChild(h('div', { class: 'qb' }, h('div', { class: 'qt' }, o.text), o.sub ? h('div', { class: 'qs' }, o.sub) : null));
     var actions = h('div', { class: 'qa' }, o.actions || []);
-    if (o.colour) { var d = h('span', { class: 'dot', title: o.kind || '' }); d.style.background = rgb(o.colour); actions.appendChild(d); }
+    if (o.colour) {
+      var d = h('span', { class: 'dot' + (o.hollow ? ' zone' : ''), title: o.kind || '' });
+      if (o.hollow) d.style.borderColor = rgb(o.colour); else d.style.background = rgb(o.colour);
+      actions.appendChild(d);
+    }
     if (o.more) actions.appendChild(btn(expanded[o.id] ? '▾' : '⋯', function () { expanded[o.id] = !expanded[o.id]; render(); }, 'small'));
     el.appendChild(actions);
     if (o.more && expanded[o.id]) el.appendChild(h('div', { class: 'qx' }, o.more()));
-    return hover(el, o.tokens, o.colour);
+    return hover(el, o.tokens, o.colour, o.zones);
+  }
+  // Keep-out zones: the space each reserves, in words and as shapes to draw.
+  function num(v) { return String(Math.round(Number(v) * 100) / 100); }
+  function lc(s) { return s.charAt(0).toLowerCase() + s.slice(1); }
+  function lockOf(a) {
+    var ids = a.parses.map(function (p) { return p.id; });
+    return S.locks.filter(function (l) { return ids.indexOf(l.parse_id) >= 0; })[0] || null;
+  }
+  function zonesOf(l) {
+    var zones = ((l && l.zones) || []).slice(), b = l && l.box_mm;
+    if (b) zones.push({ shape: 'box', center_mm: [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2], x_dir: [1, 0, 0], y_dir: [0, 1, 0],
+      size_mm: [b[3] - b[0], b[4] - b[1], b[5] - b[2]] });
+    return zones;
+  }
+  function zoneWords(l) {
+    if (!l) return '';
+    if (l.box_mm) return 'Box from (' + l.box_mm.slice(0, 3).map(num).join(', ') + ') to (' + l.box_mm.slice(3).map(num).join(', ') + ') mm';
+    if (l.zones && l.zones.length) return num(l.clear_mm) + ' mm clear in front of ' + lc(where(l));
+    return 'The space filled by ' + lc(where(l));
+  }
+  function occupied(l) {
+    var hits = l && S.last_verify ? (S.last_verify.keepout_intrusions || []).filter(function (x) { return x.id === l.id; }) : [];
+    return hits.length ? 'Not empty now: ' + hits.map(function (x) { return (x.body_name || 'a body') + ' (' + num(x.volume_mm3) + ' mm³)'; }).join(', ') : '';
   }
   function okNo(yes, no, yesLabel, noLabel) {
     return [btn(yesLabel || 'OK', yes, 'small primary'), btn(noLabel || 'No', no, 'small')];
@@ -317,8 +413,10 @@
     });
     S.locks.forEach(function (l) {
       if (l.status !== 'suggested') return;
-      rows.push(row({ light: light('ask'), colour: colourFor('lock'), tokens: l.tokens,
-        text: 'Claude wants to mark this ' + (l.mode === 'keepout' ? 'as a keep-out zone' : 'Don’t touch'), sub: (l.reason || '') + ' · already protected meanwhile',
+      var keep = l.mode === 'keepout';
+      rows.push(row({ light: light('ask'), colour: colourFor(keep ? 'keepout' : 'lock'), hollow: keep, tokens: l.tokens, zones: keep ? zonesOf(l) : null,
+        text: keep ? 'Claude wants to reserve this space as a keep-out zone' : 'Claude wants to mark this Don’t touch',
+        sub: [l.reason, keep ? zoneWords(l) : where(l), 'already protected meanwhile'].filter(Boolean).join(' · '),
         actions: okNo(function () { act('confirm', { id: l.parse_id || l.id }); }, function () { act(l.parse_id ? 'reject' : 'remove_lock', { id: l.parse_id || l.id }); }) }));
     });
     S.regions.forEach(function (r) {
@@ -341,7 +439,8 @@
     var kinds = kindsOf(a), main = kinds[0] || 'note', done = a.status === 'resolved';
     var byClaude = a.parses.filter(function (p) { return p.by === 'claude' && p.status !== 'rejected'; });
     var sub;
-    if (byClaude.length) sub = 'Claude read this as: ' + byClaude.map(function (p) { return MEANS[p.type].toLowerCase() + (p.text && p.text !== a.text ? ' — ' + p.text : ''); }).join('; ');
+    if (byClaude.length) sub = 'Claude read this as: ' + byClaude.map(function (p) {
+      return (p.mode === 'keepout' ? 'keep-out zone' : MEANS[p.type].toLowerCase()) + (p.text && p.text !== a.text ? ' — ' + p.text : ''); }).join('; ');
     else if (kinds.length) sub = kinds.map(function (k) { return typeOf(k).name; }).join(', ');
     else sub = '';
     // Say where the request stands in words, not just with a coloured light.
@@ -350,7 +449,10 @@
     else if (!byClaude.length) sub = 'Claude has read this' + (sub ? ' · ' + sub : '');
     var extras = a.parses.filter(function (p) { return p.accessory || p.fit_class; }).map(function (p) { return [p.accessory, FITS[p.fit_class] || p.fit_class].filter(Boolean).join(', '); });
     if (extras.length) sub += ' · ' + extras.join(' · ');
-    return row({ id: a.id, cls: done ? 'faded' : '', tokens: a.tokens, colour: main === 'note' ? null : colourFor(main), kind: main === 'note' ? '' : typeOf(main).name,
+    var zone = main === 'keepout' ? lockOf(a) : null;
+    if (zone) sub += ' · ' + zoneWords(zone) + (occupied(zone) ? ' · ⚠ ' + occupied(zone) : '');
+    return row({ id: a.id, cls: done ? 'faded' : '', tokens: a.tokens, zones: zone ? zonesOf(zone) : null, hollow: main === 'keepout',
+      colour: main === 'note' ? null : colourFor(main), kind: main === 'note' ? '' : typeOf(main).name,
       light: done ? light('', 'Done') : light(a.seen ? 'green' : 'red', a.seen ? 'Claude has read this' : 'Claude has not read this yet'),
       text: a.text, sub: sub,
       more: function () {
@@ -377,27 +479,32 @@
     out.push(btn('Send to Claude', function () { ask('check'); }, 'big'));
 
     var mine = S.annotations.filter(function (a) { return a.author !== 'claude'; });
-    var isLock = function (a) { var k = kindsOf(a); return k.length && k.every(function (x) { return x === 'lock' || x === 'keepout'; }); };
-    var isName = function (a) { var k = kindsOf(a); return k.length && k.every(function (x) { return x === 'label'; }); };
-    var open = mine.filter(function (a) { return a.status !== 'resolved' && !isLock(a) && !isName(a); });
+    var only = function (kind) { return function (a) { var k = kindsOf(a); return k.length && k.every(function (x) { return x === kind; }); }; };
+    var isLock = only('lock'), isKeep = only('keepout'), isName = only('label');
+    var open = mine.filter(function (a) { return a.status !== 'resolved' && !isLock(a) && !isKeep(a) && !isName(a); });
     var done = mine.filter(function (a) { return a.status === 'resolved'; });
 
     out.push(h('div', { class: 'sec' }, 'Your requests', h('span', null, open.length)));
-    if (!open.length) out.push(h('div', { class: 'qs' }, 'Nothing waiting. Select geometry above and add a note, or describe a part.'));
+    if (!open.length) out.push(h('div', { class: 'qs' }, 'Nothing waiting. Pick geometry above and add a note, or describe a part.'));
     open.forEach(function (a) { out.push(noteRow(a)); });
 
-    var locks = mine.filter(function (a) { return a.status !== 'resolved' && isLock(a); });
-    var bare = S.locks.filter(function (l) { return !l.parse_id && l.status !== 'suggested'; });
-    if (locks.length + bare.length) {
-      out.push(h('div', { class: 'sec' }, 'Don’t touch', h('span', null, locks.length + bare.length)));
-      locks.forEach(function (a) { out.push(noteRow(a)); });
+    // Two kinds of protection, listed apart: frozen geometry, and space kept empty.
+    [['Don’t touch', 'lock', isLock], ['Keep-out zones', 'keepout', isKeep]].forEach(function (s) {
+      var mode = s[1], keep = mode === 'keepout';
+      var notes = mine.filter(function (a) { return a.status !== 'resolved' && s[2](a); });
+      var bare = S.locks.filter(function (l) { return !l.parse_id && l.status !== 'suggested' && (l.mode || 'lock') === mode; });
+      if (!notes.length && !bare.length) return;
+      out.push(h('div', { class: 'sec' }, s[0], h('span', null, notes.length + bare.length)));
+      notes.forEach(function (a) { out.push(noteRow(a)); });
       bare.forEach(function (l) {
-        out.push(row({ id: l.id, tokens: l.tokens, colour: colourFor('lock'), light: light('green', 'Enforced'),
-          text: l.reason || (l.mode === 'keepout' ? 'Keep this volume empty' : 'Do not change'),
-          sub: (l.mode === 'keepout' ? 'Keep-out zone · ' : '') + (l.box_mm ? 'box ' + l.box_mm.join(', ') + ' mm' : where(l)),
-          more: function () { return [btn(l.mode === 'keepout' ? 'Remove' : 'Unlock', function () { act('remove_lock', { id: l.id }); }, 'small danger')]; } }));
+        var busy = keep ? occupied(l) : '';
+        out.push(row({ id: l.id, tokens: l.tokens, zones: keep ? zonesOf(l) : null, colour: colourFor(mode), hollow: keep,
+          light: light(busy ? 'ask' : 'green', busy || 'Enforced'),
+          text: l.reason || (keep ? 'Keep this space empty' : 'Do not change'),
+          sub: (keep ? zoneWords(l) : where(l)) + (busy ? ' · ⚠ ' + busy : ''),
+          more: function () { return [btn(keep ? 'Remove' : 'Unfreeze', function () { act('remove_lock', { id: l.id }); }, 'small danger')]; } }));
       });
-    }
+    });
     var names = mine.filter(function (a) { return a.status !== 'resolved' && isName(a); });
     var regions = S.regions.filter(function (r) { return r.status !== 'suggested'; });
     if (names.length + regions.length) {
@@ -424,31 +531,24 @@
     if (done.length) out.push(more('Done (' + done.length + ')', done.map(noteRow)));
     return out;
   }
-  // Click-to-apply: with "Don't touch" or "Keep-out zone" armed, each thing clicked in the model is annotated.
-  function quickApply() {
-    if (!armed || tab !== 'Annotate' || !selTokens.length || Date.now() < quiet || !typeOf(active).quick) return;
-    var locked = {};
-    S.locks.forEach(function (l) { (l.tokens || []).forEach(function (t) { locked[t] = true; }); });
-    var fresh = selTokens.filter(function (t) { return !locked[t]; });
-    if (fresh.length) addAnnotation({ tokens: fresh });
-  }
   function lockCheck() {
     var v = S.last_verify, bad = v && !v.ok;
-    var out = flat([heading('Locked geometry', 'Compares each locked entity against its recorded geometry and tests each keep-out zone for intrusion.')]);
-    out.push(h('div', null, btn('Verify now', function () { act('verify_locks'); }, 'small'),
-      v ? h('span', { class: 'pill ' + (bad ? 'bad' : 'ok') }, bad ? 'Violation found' : 'All locks intact') : null));
+    var out = flat([heading('Don’t touch and keep-out zones', 'Checks that everything marked Don’t touch is exactly as it was, and that every keep-out zone is still empty.')]);
+    out.push(h('div', null, btn('Check now', function () { act('verify_locks'); }, 'small'),
+      v ? h('span', { class: 'pill ' + (bad ? 'bad' : 'ok') }, bad ? 'Problem found' : 'All kept') : null));
     (v ? v.violations : []).forEach(function (x) {
-      var c = hover(h('div', { class: 'card' }), [x.token]); c.style.borderLeftColor = rgb(S.colors.kinds.lock.rgb);
-      c.appendChild(h('div', { class: 'title' }, x.change === 'removed' ? 'Locked geometry was deleted' : 'Locked geometry was modified' +
+      var c = hover(h('div', { class: 'card' }), [x.token], S.colors.kinds.lock.rgb); c.style.borderLeftColor = rgb(S.colors.kinds.lock.rgb);
+      c.appendChild(h('div', { class: 'title' }, x.change === 'removed' ? 'Something marked Don’t touch was deleted' : 'Something marked Don’t touch was changed' +
         (x.fields.length ? ' (' + x.fields.join(', ').replace(/_mm2|_mm3|_mm/g, '') + ')' : '')));
       c.appendChild(h('div', { class: 'dim' }, x.reason || ''));
       c.appendChild(btn('Accept the change as the new reference', function () { act('accept_lock_change', { id: x.lock_id }); }, 'small'));
       out.push(c);
     });
     (v ? v.keepout_intrusions : []).forEach(function (x) {
-      var c = hover(h('div', { class: 'card' }), [x.body_token]); c.style.borderLeftColor = rgb(S.colors.kinds.lock.rgb);
-      c.appendChild(h('div', { class: 'title' }, '“' + (x.body_name || 'A body') + '” intrudes into a keep-out zone by ' + x.volume_mm3 + ' mm³'));
-      c.appendChild(h('div', { class: 'dim' }, x.reason || ''));
+      var zone = S.locks.filter(function (l) { return l.id === x.id; })[0];
+      var c = hover(h('div', { class: 'card' }), [x.body_token], S.colors.kinds.keepout.rgb, zonesOf(zone)); c.style.borderLeftColor = rgb(S.colors.kinds.keepout.rgb);
+      c.appendChild(h('div', { class: 'title' }, '“' + (x.body_name || 'A body') + '” has ' + num(x.volume_mm3) + ' mm³ inside a keep-out zone'));
+      c.appendChild(h('div', { class: 'dim' }, [x.reason, zone ? zoneWords(zone) : ''].filter(Boolean).join(' · ')));
       out.push(c);
     });
     return out;
@@ -659,7 +759,8 @@
     out.push(more('Colour key (interpretation types)', Object.keys(MEANS).map(function (k) {
       var sw = h('span', null, '■ '); sw.style.color = rgb(S.colors.kinds[k].rgb);
       return h('div', null, sw, S.colors.kinds[k].icon + ' ' + MEANS[k]);
-    }).concat([h('p', { class: 'help' }, 'Solid: confirmed by you. Pale: Claude’s interpretation, awaiting confirmation. Teal: a note not yet interpreted.')])));
+    }).concat([h('div', null, dot('keepout'), ' ' + S.colors.kinds.keepout.icon + ' Keep-out zone (space kept empty, drawn see-through)'),
+      h('p', { class: 'help' }, 'Solid: confirmed by you. Pale: Claude’s interpretation, awaiting confirmation. Teal: a note not yet interpreted.')])));
     return out;
   }
 
@@ -707,11 +808,13 @@
 
     out = out.concat(lockCheck());
     var sev = h('select', null, Object.keys(COMMENT).map(function (s) { return h('option', { value: s }, S.colors.review[s].icon + ' ' + COMMENT[s]); }));
-    var text = h('textarea', { placeholder: 'Select the geometry, then state the issue.\ne.g. “edge distance on this hole is under 2× diameter”.' });
+    var text = h('textarea', { placeholder: 'Pick the geometry, then state the issue.\ne.g. “edge distance on this hole is under 2× diameter”.' });
     var always = h('input', { type: 'checkbox' });
     out = out.concat(heading('Review comments', 'Pin an issue to the geometry it concerns. Claude must respond to each one; only you can close it.'));
-    out.push(text, sev, h('label', { class: 'dim' }, always, ' Also adopt as a project rule'),
-      btn('Add comment', function () { act('add_review_comment', { severity: sev.value, text: text.value, save_as_rule: always.checked }); }, 'primary big'));
+    out.push(pickRow(), selEl, text, sev, h('label', { class: 'dim' }, always, ' Also adopt as a project rule'),
+      btn('Add comment', function () {
+        act('add_review_comment', { severity: sev.value, text: text.value, save_as_rule: always.checked }, function () { readSelection(true); });
+      }, 'primary big'));
     S.review_comments.forEach(function (c) {
       var k = S.colors.review[c.severity], closed = c.status === 'closed', el = card(c, k.rgb, closed ? 'faded' : '');
       el.appendChild(h('div', { class: 'title' }, k.icon + ' ' + c.text));
@@ -764,22 +867,26 @@
     showSelection();
   }
   function showSelection() {
-    var needs = tab === 'Annotate' || tab === 'Check';
-    selEl.style.display = needs ? '' : 'none';
-    selEl.className = selText ? 'has' : '';
-    selEl.textContent = selText ? 'Selected: ' + selText : 'Nothing selected. Click a face, edge or body on your model.';
+    selEl.className = picking ? 'picking' : selText ? 'has' : '';
+    selEl.textContent = '';
+    var say = picking ? 'Picking ' + levelName(picking).toLowerCase() + (selText ? ': ' + selText : '. Click them in the model; click again to drop.')
+      : selText ? 'Picked: ' + selText : 'Nothing picked yet. Use the buttons above, or click your model.';
+    selEl.appendChild(h('span', { class: 'st' }, say));
+    if (selText) selEl.appendChild(btn('Clear', clearPicks, 'small'));
+    if (picking) selEl.appendChild(btn('Done', stopPick, 'small'));
     Array.prototype.forEach.call(view.querySelectorAll('.card, .q'), function (el) {
       var tokens = (el.dataset.tokens || '').split(' ');
       el.classList.toggle('hit', selTokens.some(function (t) { return tokens.indexOf(t) >= 0; }));
     });
   }
-  function readSelection() {
+  // redraw: also repaint the bar, so the pick buttons show what is being picked
+  function readSelection(redraw) {
     call('selection').then(function (r) {
-      var items = r.items || [];
+      var items = r.items || [], was = picking;
+      picking = r.picking || null;
       selTokens = items.map(function (i) { return i.token; });
-      selText = items.slice(0, 2).map(thing).join(', ') + (items.length > 2 ? ' and ' + (items.length - 2) + ' more' : '');
-      showSelection();
-      quickApply();
+      selText = items.length ? summarise(items) : '';
+      if ((redraw || was !== picking) && !typing()) render(); else showSelection();
     }, function () {});
   }
   function load() {

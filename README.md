@@ -26,8 +26,10 @@ find and fix API-level problems there first. See
 
 ## How it works
 
-1. **Brief.** Select geometry in Fusion and write notes in plain words. All
-   your notes are one neutral colour.
+1. **Brief.** Pick geometry in Fusion (faces, edges, corners or whole
+   bodies) and write notes in plain words. All your notes are one neutral
+   colour. Mark what must not change as **Don't touch**, and space that must
+   stay empty as a **keep-out zone**.
 2. **Plan.** Claude reads the brief, colours each note by how it read it
    (label, interface, change request, lock, intent, question, fit) and tells
    you its plan. You confirm or correct each reading in the panel.
