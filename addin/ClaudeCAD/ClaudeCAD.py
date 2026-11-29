@@ -3,8 +3,8 @@
 - Runs the local bridge that the Claude CAD MCP server connects to.
 - Adds a "Claude CAD" button that opens the panel: notes, regions, locks,
   accessories, hardware profile and review.
-- Registers the pick command the panel uses to pick faces, edges, corners or
-  whole bodies (lib/picking.py).
+- Follows Fusion's selection: tells the panel what is picked and, in
+  whole-body mode, swaps a picked face, edge or corner for its whole body.
 
 The panel acts as the TPM. No AI or network calls are made from here; the
 bridge listens on 127.0.0.1 only.
@@ -43,6 +43,7 @@ from .lib.fusion_host import FusionHost, MainThreadRunner  # noqa: E402
 CMD_ID = "claudeCadShowPanel"
 PALETTE_ID = "claudeCadPanel"
 EVENT_ID = "claudeCadBridgeJob"
+WHOLE_BODY_EVENT_ID = "claudeCadWholeBody"
 WORKSPACE_ID = "FusionSolidEnvironment"
 PANEL_ID = "SolidScriptsAddinsPanel"
 
@@ -90,12 +91,26 @@ class _SelectionChanged(adsk.core.ActiveSelectionEventHandler):
 
     def notify(self, args):
         try:
+            if _host is not None and _host.parts_of_bodies_picked():
+                # Whole-body mode: swap the picked faces for their bodies once Fusion has finished this
+                # selection change. That change fires this event again, and the panel hears of it then.
+                _app.fireCustomEvent(WHOLE_BODY_EVENT_ID)
+                return
             tokens = []
             for selection in args.currentSelection:
                 token = getattr(selection.entity, "entityToken", None)
                 if token:
                     tokens.append(token)
             _send_to_panel("selection", {"tokens": tokens})
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _WholeBodies(adsk.core.CustomEventHandler):
+    def notify(self, args):
+        try:
+            if _host is not None and not _host.select_whole_bodies():
+                _send_to_panel("selection")  # nothing to swap after all: still tell the panel
         except Exception:  # noqa: BLE001
             pass
 
@@ -135,17 +150,17 @@ def run(context):
         _ui = _app.userInterface
 
         _host = FusionHost(_app, notify=_send_to_panel)
-        try:
-            _host.picker.install()  # the pick-by-kind command; the panel works without it
-        except Exception:  # noqa: BLE001
-            pass
         _api = PanelApi(Workspace(_host))
         _runner = MainThreadRunner(_app, EVENT_ID, _host)
         _bridge = BridgeServer(_runner.dispatch)
         _bridge.start()
 
-        for event, handler in ((_ui.activeSelectionChanged, _SelectionChanged()),
-                               (_app.documentActivated, _DocumentActivated())):
+        events = [(_ui.activeSelectionChanged, _SelectionChanged()), (_app.documentActivated, _DocumentActivated())]
+        try:
+            events.append((_app.registerCustomEvent(WHOLE_BODY_EVENT_ID), _WholeBodies()))
+        except Exception:  # noqa: BLE001 - only whole-body picking needs it
+            pass
+        for event, handler in events:
             try:
                 event.add(handler)
                 _handlers.append((event, handler))
@@ -182,8 +197,13 @@ def stop(context):
                     item[0].remove(item[1])
                 except Exception:  # noqa: BLE001
                     pass
+        if _app:
+            try:
+                _app.unregisterCustomEvent(WHOLE_BODY_EVENT_ID)
+            except Exception:  # noqa: BLE001
+                pass
         if _host:
-            for cleanup in (_host.picker.uninstall, lambda: _host.set_overlay([])):
+            for cleanup in (lambda: _host.set_overlay([]),):
                 try:
                     cleanup()
                 except Exception:  # noqa: BLE001

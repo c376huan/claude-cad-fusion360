@@ -68,7 +68,7 @@ def test_addin_starts_the_bridge_and_stops_cleanly(addin, tmp_path):
     app.userInterface.messageBox.assert_not_called()  # no start-up error was reported
     assert module._bridge.running
     assert (tmp_path / paths.BRIDGE_FILE_NAME).exists()
-    app.registerCustomEvent.assert_called_once_with(module.EVENT_ID)
+    app.registerCustomEvent.assert_any_call(module.EVENT_ID)
 
     from ClaudeCAD.lib.bridge import BridgeError
     with pytest.raises(BridgeError) as excinfo:
@@ -102,77 +102,11 @@ def test_addin_only_writes_exports_inside_its_state_folder(addin, tmp_path):
             fusion_host._under_state_dir(bad)
 
 
-# ---------------------------------------------------------------- picking by kind, against a stand-in for Fusion
-
-class _Event:
-    def __init__(self):
-        self.handlers = []
-
-    def add(self, handler):
-        self.handlers.append(handler)
-        return True
-
-    def remove(self, handler):
-        self.handlers.remove(handler)
-
-
-class _Box:
-    """A selection box in the pick command's dialog."""
-
-    def __init__(self):
-        self.items, self.filters, self.hasFocus = [], [], False
-
-    def clearSelectionFilter(self):
-        self.filters = []
-        return True
-
-    def addSelectionFilter(self, name):
-        self.filters.append(name)
-        return True
-
-    def setSelectionLimits(self, minimum, maximum=0):
-        return True
-
-    @property
-    def selectionCount(self):
-        return len(self.items)
-
-    def selection(self, index):
-        return types.SimpleNamespace(entity=self.items[index])
-
-    def addSelection(self, entity):
-        self.items.append(entity)
-        return True
-
-    def clearSelection(self):
-        self.items = []
-        return True
-
-
-class _Inputs:
-    def __init__(self):
-        self.boxes = {}
-
-    def addSelectionInput(self, input_id, name, prompt):
-        self.boxes[input_id] = _Box()
-        return self.boxes[input_id]
-
-    def addTextBoxCommandInput(self, *args):
-        return object()
-
-
-class _Command:
-    def __init__(self):
-        self.commandInputs = _Inputs()
-        self.activate, self.inputChanged, self.destroy = _Event(), _Event(), _Event()
-        self.executed = False
-
-    def doExecute(self, terminate):
-        self.executed = True
-        return True
-
+# ---------------------------------------------------------------- whole-body picking, against a stand-in for Fusion
 
 class _Selections(list):
+    """Fusion's active selection."""
+
     @property
     def count(self):
         return len(self)
@@ -185,67 +119,24 @@ class _Selections(list):
         return True
 
 
-def test_picking_by_kind(addin):
-    from ClaudeCAD.lib import picking
+def test_whole_body_picking_swaps_parts_for_their_bodies(addin):
+    from ClaudeCAD.lib import fusion_host
 
-    picking.adsk.core.CommandTerminationReason = types.SimpleNamespace(CompletedTerminationReason=1, CancelledTerminationReason=2)
-    entity = lambda token, kind: types.SimpleNamespace(entityToken=token, objectType="adsk::fusion::" + kind)
-    model = {e.entityToken: e for e in (entity("f1", "BRepFace"), entity("e1", "BRepEdge"), entity("v1", "BRepVertex"), entity("b1", "BRepBody"))}
-    definition = types.SimpleNamespace(commandCreated=_Event(), runs=0)
-    definition.execute = lambda *a: setattr(definition, "runs", definition.runs + 1) or True
-    ui = types.SimpleNamespace(activeCommand="SelectCommand", activeSelections=_Selections([model["f1"]]),
-                               commandDefinitions=types.SimpleNamespace(itemById=lambda i: definition))
-    told = []
-    tool = picking.PickTool(types.SimpleNamespace(userInterface=ui), lambda t: [model[t]] if t in model else [], lambda: told.append(1))
-    tool.install()
+    body, other = types.SimpleNamespace(name="Bracket"), types.SimpleNamespace(name="Lid")
+    face, edge = types.SimpleNamespace(body=body), types.SimpleNamespace(body=body)
+    sketch_line = types.SimpleNamespace()  # not part of a body: left as it is
+    app = MagicMock(name="app")
+    app.userInterface.activeSelections = _Selections([face, edge, other, sketch_line])
+    host = fusion_host.FusionHost(app)
 
-    def fusion_runs_the_command():  # what Fusion does after definition.execute()
-        command = _Command()
-        tool.on_created(command)
-        boxes = {k.replace("claudeCad_", ""): b for k, b in command.commandInputs.boxes.items()}
-        ui.activeCommand = picking.CMD_ID
-        tool.on_activate(tool._session)
-        return command, boxes
+    assert not host.parts_of_bodies_picked()  # off: Fusion's own clicking is left alone
+    assert host.pick_whole_bodies(True) == {"whole_body": True}
+    assert list(app.userInterface.activeSelections) == [body, other, sketch_line]  # one entry per body
+    assert not host.parts_of_bodies_picked() and not host.select_whole_bodies()
 
-    assert tool.start("edge") == {"picking": "edge"} and definition.runs == 1
-    command, boxes = fusion_runs_the_command()
-    assert {k: b.filters for k, b in boxes.items()} == {"face": ["Faces"], "edge": ["Edges"], "corner": ["Vertices"], "body": ["SolidBodies"]}
-    assert [e.entityToken for e in boxes["face"].items] == ["f1"]  # what was selected comes along, in its own box
-    assert boxes["edge"].hasFocus and told
-
-    boxes["edge"].addSelection(model["e1"])  # the user clicks an edge
-    tool.on_changed(tool._session)
-    assert tool.tokens() == ["f1", "e1"]
-    assert tool.start("corner") == {"picking": "corner"} and boxes["corner"].hasFocus and definition.runs == 1  # same dialog
-
-    tool.finish()  # e.g. a note is about to be saved: Done is pressed for the user
-    assert command.executed and not tool.running
-    ui.activeCommand = "SelectCommand"
-    ui.activeSelections.clear()
-    tool.restore_selection()  # the picks become Fusion's ordinary selection
-    assert [e.entityToken for e in ui.activeSelections] == ["f1", "e1"]
-
-    ui.activeSelections.clear()
-    tool.start("body")
-    command, boxes = fusion_runs_the_command()
-    boxes["body"].addSelection(model["b1"])
-    tool.on_changed(tool._session)
-    tool.on_destroyed(tool._session, 2)  # Esc: the picks are dropped
-    ui.activeCommand = "SelectCommand"
-    tool.restore_selection()
-    assert not tool.running and list(ui.activeSelections) == []
-
-    tool.start("corner")
-    command, boxes = fusion_runs_the_command()
-    boxes["corner"].addSelection(model["v1"])
-    tool.on_changed(tool._session)
-    boxes["corner"].clearSelection()  # every pick dropped again by clicking it
-    tool.on_changed(tool._session)
-    assert tool.tokens() == []
-    boxes["corner"].addSelection(model["v1"])
-    tool.clear()  # the panel's Clear empties the dialog but keeps it open
-    assert tool.running and tool.tokens() == [] and boxes["corner"].items == []
-    ui.activeCommand = "SomeoneElsesCommand"
-    tool.finish()
-    with pytest.raises(picking.AdapterError):
-        tool.start("face")  # never interrupts a Fusion command the user has open
+    app.userInterface.activeSelections.add(types.SimpleNamespace(body=other))  # the user clicks a face of the lid
+    assert host.parts_of_bodies_picked() and host.select_whole_bodies()
+    assert list(app.userInterface.activeSelections) == [body, other, sketch_line]
+    assert host.get_selection()["whole_body"] is True
+    host.pick_whole_bodies(False)
+    assert host.clear_selection() == {"cleared": True}

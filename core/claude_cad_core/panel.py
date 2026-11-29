@@ -35,20 +35,21 @@ class PanelApi:
 
     def _used(self, a: Dict[str, Any]) -> None:
         """A note was made from the selection: clear it, as a finished Fusion command does."""
+        if a.get("tokens"):
+            return
+        whole = getattr(self.ws.adapter, "pick_whole_bodies", None)
+        if whole is not None:
+            whole(False)
         clear = getattr(self.ws.adapter, "clear_selection", None)
-        if clear is not None and not a.get("tokens"):
+        if clear is not None:
             clear()
 
-    # --- picking faces, edges, corners or whole bodies in the model
-    def do_pick(self, a):
-        start = getattr(self.ws.adapter, "start_pick", None)
-        if start is None:
-            raise WorkspaceError("unsupported", "Picking by kind works inside Fusion.")
-        return start(str(a.get("level", "")))
-
-    def do_stop_pick(self, a):
-        stop = getattr(self.ws.adapter, "stop_pick", None)
-        return stop() if stop is not None else {"picking": None}
+    # --- picking: Fusion's own clicking picks faces, edges and corners; whole bodies are a mode
+    def do_whole_body(self, a):
+        whole = getattr(self.ws.adapter, "pick_whole_bodies", None)
+        if whole is None:
+            raise WorkspaceError("unsupported", "Picking whole bodies works inside Fusion.")
+        return whole(bool(a.get("on")))
 
     def do_clear_selection(self, a):
         clear = getattr(self.ws.adapter, "clear_selection", None)

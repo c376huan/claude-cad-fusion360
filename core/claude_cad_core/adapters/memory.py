@@ -47,7 +47,7 @@ class MemoryAdapter:
         self.sketches: Dict[str, Dict[str, Any]] = {}
         self.params: List[Dict[str, Any]] = []
         self.selection: List[str] = []
-        self.picking: Optional[str] = None
+        self.whole_body = False
         self.highlighted: List[str] = []
         self.highlight_zones: List[Dict[str, Any]] = []
         self.overlay: List[Dict[str, Any]] = []
@@ -74,22 +74,19 @@ class MemoryAdapter:
         return [dict(entities[t], token=t) for t in tokens if t in entities]
 
     def get_selection(self) -> Dict[str, Any]:
+        if self.whole_body:  # as in Fusion, a picked face stands for its whole body
+            body_of = {face["token"]: body["token"] for body in self.model for face in body.get("faces", [])}
+            self.selection = list(dict.fromkeys(body_of.get(t, t) for t in self.selection))
         items = self.describe(self.selection)
-        return {"document": self.document, "units": "mm", "count": len(items), "items": items, "picking": self.picking}
+        return {"document": self.document, "units": "mm", "count": len(items), "items": items, "whole_body": self.whole_body}
 
-    # Picking by kind (panel only). Here it just records the request.
-    def start_pick(self, level: str) -> Dict[str, Any]:
-        if level not in ("face", "edge", "corner", "body"):
-            raise AdapterError("bad_request", "Pick faces, edges, corners or whole bodies.")
-        self.picking = level
-        return {"picking": level}
-
-    def stop_pick(self) -> Dict[str, Any]:
-        self.picking = None
-        return {"picking": None}
+    # Picking whole bodies (panel only).
+    def pick_whole_bodies(self, on: bool) -> Dict[str, Any]:
+        self.whole_body = bool(on)
+        return {"whole_body": self.whole_body}
 
     def clear_selection(self) -> Dict[str, Any]:
-        self.selection, self.picking = [], None
+        self.selection = []
         return {"cleared": True}
 
     def highlight(self, tokens: List[str], rgb: Optional[List[int]] = None,

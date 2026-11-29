@@ -278,21 +278,21 @@ def test_request_queue_knows_when_a_request_is_done(tmp_path):
     assert states[other["id"]] is True and states[unmet["id"]] is False
 
 
-def test_panel_picks_by_kind_and_uses_a_pick_once(tmp_path):
-    from claude_cad_core.adapter import AdapterError
+def test_panel_picks_whole_bodies_and_uses_a_pick_once(tmp_path):
     from claude_cad_core.panel import PanelApi
     ws, adapter = make(tmp_path)
     api = PanelApi(ws)
-    assert api.call("pick", {"level": "corner"}) == {"picking": "corner"}
-    assert api.call("selection", {})["picking"] == "corner"
-    with pytest.raises(AdapterError):
-        api.call("pick", {"level": "everything"})
-    adapter.selection = ["b1/f2+"]
-    api.call("annotate", {"kind": "change", "text": "fillet this 2 mm"})
-    assert adapter.selection == [] and adapter.picking is None  # like a finished Fusion command
+    adapter.selection = ["b1/f2+", "b1/f0-"]
+    assert api.call("selection", {})["whole_body"] is False
+    assert api.call("whole_body", {"on": True}) == {"whole_body": True}
+    picked = api.call("selection", {})
+    assert [i["token"] for i in picked["items"]] == ["b1"] and picked["whole_body"]  # a picked face stands for its body
+    api.call("annotate", {"kind": "lock", "text": ""})
+    assert ws.state()["locks"][0]["tokens"] == ["b1"]
+    assert adapter.selection == [] and adapter.whole_body is False  # like a finished Fusion command
     adapter.selection = ["b1/f1+"]
     api.call("annotate", {"kind": "keepout", "text": "", "clear_mm": 12})
-    assert [l.get("clear_mm") for l in ws.state()["locks"]] == [12.0]
+    assert [l.get("clear_mm") for l in ws.state()["locks"] if l["mode"] == "keepout"] == [12.0]
     zone = locks.box_zone([0, 0, 0, 1, 1, 1])
     api.call("highlight", {"tokens": [], "zones": [zone]})
     assert adapter.highlight_zones == [zone]

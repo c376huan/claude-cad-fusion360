@@ -30,7 +30,6 @@ from claude_cad_core.locks import ZONE_GAP_MM, keepout_intrusions_by_box, zone_b
 from claude_cad_core.paths import state_dir
 
 from .bridge import PROTOCOL_VERSION, BridgeError
-from .picking import PickTool
 
 ADDIN_VERSION = "0.2.0"
 GROUP = "ClaudeCAD"
@@ -321,7 +320,7 @@ class FusionHost:
         self._notify = notify
         self._overlay_groups: List[Any] = []
         self._focus_group: Any = None
-        self.picker = PickTool(app, self._find, lambda: notify("selection") if notify else None)
+        self.whole_body = False  # while on, a click on any part of a body picks the whole body
 
     # ------------------------------------------------------------ helpers
 
@@ -361,7 +360,6 @@ class FusionHost:
             return info
         project_id = self._root_attr(PROJECT_ATTR)
         if not project_id:
-            self._settle()
             project_id = uuid.uuid4().hex
             design.rootComponent.attributes.add(GROUP, PROJECT_ATTR, project_id)
         copy = _try(lambda: json.loads(self._root_attr(COPY_ATTR) or "null"))
@@ -372,10 +370,6 @@ class FusionHost:
 
     def get_selection(self) -> Dict[str, Any]:
         document = _try(lambda: self._app.activeDocument.name)
-        if self.picker.running:  # what the pick command holds
-            items = [describe_entity(entity) for token in self.picker.tokens() for entity in self._find(token)[:1]]
-            return {"document": document, "units": "mm", "count": len(items), "items": items, "picking": self.picker.level}
-        self.picker.restore_selection()
         selections = self._ui.activeSelections
         items = []
         for index in range(selections.count):
@@ -385,28 +379,44 @@ class FusionHost:
             if point is not None:
                 info["pick_point_mm"] = _pt(point)
             items.append(info)
-        return {"document": document, "units": "mm", "count": len(items), "items": items, "picking": None}
+        return {"document": document, "units": "mm", "count": len(items), "items": items, "whole_body": self.whole_body}
 
-    # Picking by kind: for the panel only, so not in ADAPTER_METHODS (see picking.py).
-    def start_pick(self, level: str) -> Dict[str, Any]:
-        return self.picker.start(level)
+    # Picking is Fusion's own clicking, which picks faces, edges and corners. Picking whole bodies is
+    # a mode, because a click on a body picks one of its faces. For the panel only: not in ADAPTER_METHODS.
+    def pick_whole_bodies(self, on: bool) -> Dict[str, Any]:
+        """While on, anything clicked stands for its whole body."""
+        self.whole_body = bool(on)
+        if self.whole_body:
+            self.select_whole_bodies()
+        return {"whole_body": self.whole_body}
 
-    def stop_pick(self) -> Dict[str, Any]:
-        self.picker.finish()
-        self.picker.restore_selection()
-        return {"picking": None}
+    def parts_of_bodies_picked(self) -> bool:
+        """A face, edge or corner is picked while whole-body picking is on: it is to be swapped for its body."""
+        if not self.whole_body:
+            return False
+        selections = self._ui.activeSelections
+        return any(_try(lambda i=i: selections.item(i).entity.body) is not None for i in range(selections.count))
+
+    def select_whole_bodies(self) -> bool:
+        """Swap each picked face, edge or corner for its whole body. True if the selection changed."""
+        selections = self._ui.activeSelections
+        keep: List[Any] = []
+        changed = False
+        for entity in [selections.item(i).entity for i in range(selections.count)]:
+            body = _try(lambda entity=entity: entity.body)
+            changed = changed or body is not None
+            target = body if body is not None else entity
+            if not any(_try(lambda target=target, kept=kept: target == kept, False) for kept in keep):
+                keep.append(target)
+        if changed:
+            selections.clear()
+            for target in keep:
+                _try(lambda target=target: selections.add(target))
+        return changed
 
     def clear_selection(self) -> Dict[str, Any]:
-        running = self.picker.running
-        self.picker.clear()
-        if not running:
-            _try(lambda: self._ui.activeSelections.clear())
+        _try(lambda: self._ui.activeSelections.clear())
         return {"cleared": True}
-
-    def _settle(self) -> None:
-        """Close the pick command before writing to the design: a cancelled command would undo the write."""
-        if self.picker.running:
-            self.picker.finish()
 
     def describe(self, tokens: List[str]) -> List[Dict[str, Any]]:
         return [describe_entity(entity) for token in tokens for entity in self._find(token)[:1]]
@@ -550,7 +560,6 @@ class FusionHost:
         return records
 
     def put_record(self, record: Dict[str, Any], tokens: List[str]) -> Dict[str, Any]:
-        self._settle()
         name = REC_PREFIX + str(record["id"])
         for attr in self._record_attributes(name):
             _try(lambda attr=attr: attr.deleteMe())
@@ -566,7 +575,6 @@ class FusionHost:
         return {"id": record["id"]}
 
     def delete_record(self, record_id: str) -> Dict[str, Any]:
-        self._settle()
         attrs = self._record_attributes(REC_PREFIX + str(record_id))
         for attr in attrs:
             _try(lambda attr=attr: attr.deleteMe())
@@ -809,7 +817,6 @@ class FusionHost:
 
     def start_revision(self) -> Dict[str, Any]:
         """Save a copy and continue in it. The original is left exactly as it was."""
-        self._settle()
         status = self.status()
         if status.get("is_working_copy"):
             return {"document": status["document"], "original": status.get("original"), "is_working_copy": True,
@@ -871,7 +878,6 @@ class FusionHost:
         return {"path": real}
 
     def import_step(self, path: str, name: str) -> Dict[str, Any]:
-        self._settle()
         if not self.status().get("is_working_copy"):
             raise AdapterError("not_a_copy", "Geometry is only added to a working copy, never the original.")
         if not path.lower().endswith((".step", ".stp")) or not os.path.isfile(path):
@@ -887,7 +893,6 @@ class FusionHost:
 
     def insert_reference_box(self, name: str, size_mm: List[float]) -> Dict[str, Any]:
         """A translucent block the size of the accessory, with its minimum corner at the origin."""
-        self._settle()
         if not self.status().get("is_working_copy"):
             raise AdapterError("not_a_copy", "Geometry is only added to a working copy, never the original.")
         design = self._design()

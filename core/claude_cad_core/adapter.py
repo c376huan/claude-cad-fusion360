@@ -23,10 +23,12 @@ them from ``list_records`` with current ``tokens`` and ``entities`` added.
 Keep-out zones (``keepout_zone``, ``keepout_intrusions``, overlay items) use
 the zone dicts described in ``locks.py``.
 
-The panel may also call ``start_pick(level)``, ``stop_pick()`` and
-``clear_selection()`` on an adapter that has them (picking geometry of one
-kind: face, edge, corner or body). They are for the person at the panel only
-and are not forwarded over the bridge.
+The panel may also call these on an adapter that has them. They are for the
+person at the panel only and are not forwarded over the bridge:
+
+- ``pick_whole_bodies(on)``, ``clear_selection()``: while whole-body picking
+  is on, a picked face, edge or corner stands for its whole body (clicking
+  otherwise picks faces, edges and corners as usual).
 """
 
 from __future__ import annotations

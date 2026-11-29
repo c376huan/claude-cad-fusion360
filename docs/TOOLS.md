@@ -85,11 +85,12 @@ Two different protections, shown and listed apart in the panel:
   rather than blamed on Claude's next edit. `suggest_lock` takes `clear_mm`
   for the face distance.
 
-The panel picks geometry by kind (faces, edges, corners or whole bodies)
-with a small Fusion command whose selection boxes each accept one kind, so
-hovering highlights only what can be picked. A note uses the picks once,
-then clears them. The command is always closed before anything is written,
-because Fusion would roll back writes made inside a cancelled command.
+Picking is Fusion's own clicking, which picks faces, edges and corners
+(Shift-click for more). A click on a body picks one of its faces, so the
+panel has a **Whole body** switch: while it is on, the add-in swaps each
+picked face, edge or corner for its whole body, right after Fusion makes
+the selection. A note uses the picks once, then clears them and switches
+Whole body off.
 
 - When geometry is locked, its *fingerprint* (type, area, bounding box,
   centroid, plane or axis data, corner position, counts) is stored locally.

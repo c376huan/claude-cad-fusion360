@@ -48,13 +48,11 @@
   #sel .st { flex: 1; min-width: 0; overflow-wrap: anywhere; } #sel button.act { margin: 0; }
   #sel.has { border-style: solid; border-color: var(--accent); }
   #sel.picking { border-style: solid; border-color: var(--accent); background: var(--soft); }
-  .picks { margin: 8px 0 0; font-size: 12px; color: var(--dim); }
-  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 3px; }
-  .seg button { flex: 1 1 auto; border: 0; border-right: 1px solid var(--line); background: none; color: CanvasText; padding: 5px 3px; cursor: pointer; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
-  .seg button:last-child { border-right: 0; } .seg button:hover { background: var(--soft); }
-  .seg button.on { background: var(--accent); color: #fff; font-weight: 600; }
+  .picks { margin: 8px 0 0; font-size: 12px; color: var(--dim); display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .toggle { border: 1px solid var(--line); border-radius: 8px; background: none; color: CanvasText; padding: 4px 8px; cursor: pointer; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
+  .toggle:hover { border-color: var(--accent); }
+  .toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .ico svg { width: 15px; height: 15px; display: block; }
-  @media (max-width: 330px) { .seg .ico { display: none; } }
   .inline { display: flex; align-items: center; gap: 5px; } .inline input { width: 72px; flex: none; }
   .dot.zone { background: transparent; border: 1.5px dashed; border-radius: 2px; }
   button, select, input, textarea { font: inherit; }
@@ -100,7 +98,7 @@
 (function () {
   'use strict';
   var TABS = ['Annotate', 'Parts', 'Printer', 'Check'];
-  var tab = 'Annotate', A = null, dirty = false, S = null, selTokens = [], selText = '', picking = null, part = null, partList = null, coupon = null;
+  var tab = 'Annotate', A = null, dirty = false, S = null, selTokens = [], selText = '', wholeBody = false, part = null, partList = null, coupon = null;
   var view = document.getElementById('view'), errorEl = document.getElementById('error');
   var selEl = document.createElement('div'); selEl.id = 'sel';  // what is picked; shown where you pick (Annotate and Check)
 
@@ -220,8 +218,9 @@
     { id: 'change', name: 'Change request', add: 'Add change request', hint: 'Something to modify. Becomes a task for Claude.', ph: 'e.g. fillet these edges 2 mm, or thicken this wall to 3 mm' },
     { id: 'lock', name: 'Don’t touch', add: 'Freeze what is picked', geometry: true,
       hint: 'Freezes what exists. Claude may not move, resize or delete it, and it is re-measured after every edit.', ph: 'Reason (optional), e.g. mates with the frame' },
-    { id: 'keepout', name: 'Keep-out zone', add: 'Reserve this space', geometry: true, levels: ['face', 'body'],
+    { id: 'keepout', name: 'Keep-out zone', add: 'Reserve this space', geometry: true,
       hint: 'Reserves empty space. Claude may not put any material there. Pick a face to keep the space in front of it clear (a plug’s path, finger or tool room; for a hole, its bore and beyond), or a body that fills the space.',
+      pick: 'Click a face: the space in front of it stays empty (for a hole, its bore and beyond). Or turn on Whole body to keep the space a body fills.',
       ph: 'Reason (optional), e.g. USB plug goes in here' },
     { id: 'interface', name: 'Part fits here', add: 'Add part fit', part: true, fit: true,
       hint: 'A real part goes here: a servo, bearing, screw, board or another of your parts. Say which part and how tightly it fits, and Claude sizes this geometry from the part’s real dimensions instead of guessing.',
@@ -245,34 +244,22 @@
     return d;
   }
 
-  // ---------- picking: Fusion's own selection, limited to one kind of geometry while you pick
-  var LEVELS = [
-    { id: 'face', name: 'Faces', tip: 'Pick faces: only faces highlight as you hover.' },
-    { id: 'edge', name: 'Edges', tip: 'Pick edges: only edges highlight as you hover.' },
-    { id: 'corner', name: 'Corners', tip: 'Pick corners (vertices): only corners highlight as you hover.' },
-    { id: 'body', name: 'Whole body', tip: 'Pick whole bodies: click anywhere on one to take all of it.' }
-  ];
-  var CUBE = '<path d="M8 1.5L14.5 5v6.5L8 15l-6.5-3.5V5zM1.5 5L8 8.5 14.5 5M8 8.5V15" fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round" opacity=".55"/>';
-  var ICONS = {  // fixed markup, never CAD text
-    face: '<svg viewBox="0 0 16 16">' + CUBE + '<path d="M1.5 5L8 8.5V15l-6.5-3.5z" fill="currentColor" opacity=".85"/></svg>',
-    edge: '<svg viewBox="0 0 16 16">' + CUBE + '<path d="M8 8.5V15" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg>',
-    corner: '<svg viewBox="0 0 16 16">' + CUBE + '<circle cx="8" cy="8.5" r="2.4" fill="currentColor"/></svg>',
-    body: '<svg viewBox="0 0 16 16"><path d="M8 1.5L14.5 5 8 8.5 1.5 5z" fill="currentColor" opacity=".5"/><path d="M1.5 5L8 8.5V15l-6.5-3.5z" fill="currentColor" opacity=".9"/><path d="M8 8.5L14.5 5v6.5L8 15z" fill="currentColor" opacity=".7"/></svg>'
-  };
-  function levelName(id) { return (LEVELS.filter(function (l) { return l.id === id; })[0] || { name: '' }).name; }
-  function pickRow(allowed) {
-    allowed = allowed || ['face', 'edge', 'corner', 'body'];
-    return h('div', { class: 'picks' }, 'Pick in the model', h('div', { class: 'seg' }, LEVELS.filter(function (l) { return allowed.indexOf(l.id) >= 0; }).map(function (l) {
-      var icon = h('span', { class: 'ico' }); icon.innerHTML = ICONS[l.id];
-      return h('button', { class: picking === l.id ? 'on' : '', title: l.tip, on: { click: function () { pick(l.id); } } }, icon, l.name);
-    })));
+  // ---------- picking: click faces, edges or corners in Fusion as usual. Whole bodies are a mode,
+  // because a click on a body picks one of its faces.
+  var BODY_ICON = '<svg viewBox="0 0 16 16"><path d="M8 1.5L14.5 5 8 8.5 1.5 5z" fill="currentColor" opacity=".5"/><path d="M1.5 5L8 8.5V15l-6.5-3.5z" fill="currentColor" opacity=".9"/><path d="M8 8.5L14.5 5v6.5L8 15z" fill="currentColor" opacity=".7"/></svg>';  // fixed markup, never CAD text
+  function pickRow(hint) {
+    var icon = h('span', { class: 'ico' }); icon.innerHTML = BODY_ICON;
+    return h('div', { class: 'picks' }, h('span', null, hint || 'Click faces, edges or corners in the model. Shift-click to pick more.'),
+      h('button', { class: 'toggle' + (wholeBody ? ' on' : ''), 'aria-pressed': wholeBody ? 'true' : 'false',
+        title: 'While on, clicking any part of a body picks the whole body', on: { click: function () { setWholeBody(!wholeBody); } } }, icon, 'Whole body'));
   }
-  function pick(level) { call('pick', { level: level }).then(function (r) { picking = r.picking; fail(); readSelection(true); }, fail); }
-  function stopPick() { call('stop_pick').then(function () { picking = null; readSelection(true); }, fail); }
+  function setWholeBody(on) {
+    call('whole_body', { on: on }).then(function (r) { wholeBody = !!r.whole_body; fail(); readSelection(true); }, fail);
+  }
   function clearPicks() { call('clear_selection').then(function () { readSelection(true); }, fail); }
   // "2 edges and 1 corner on “Bracket”"
   function summarise(items) {
-    if (items.length === 1 && items[0].type === 'BRepBody') return 'Body' + (items[0].name ? ' “' + items[0].name + '”' : '');
+    if (items.length === 1 && THING[items[0].type] === 'Body') return 'Body' + (items[0].name ? ' “' + items[0].name + '”' : '');
     var counts = {}, order = [], bodies = {};
     items.forEach(function (i) {
       var k = THING[i.type] || THING[i.geometry] || 'Item';
@@ -305,8 +292,7 @@
     var t = typeOf(active);
     var chips = h('div', { class: 'chips' }, TYPES.map(function (x) {
       var b = h('button', { class: 'chip' + (x.id === active ? ' on' : ''), title: x.hint, on: { click: function () {
-        active = x.id; fail();
-        if (x.levels && picking && x.levels.indexOf(picking) < 0) pick(x.levels[0]); else render();  // keep-outs: faces or bodies only
+        active = x.id; fail(); render();
       } } }, dot(x.id), x.name);
       if (x.id === active) b.style.borderColor = rgb(colourFor(x.id));
       return b;
@@ -328,7 +314,7 @@
       dist.addEventListener('input', function () { clearMm = dist.value; });
       extras.push(h('label', { class: 'dim inline' }, 'Keep clear for', dist, 'mm in front of a picked face'));
     }
-    return h('div', { class: 'bar' }, chips, h('div', { class: 'dim' }, t.hint), pickRow(t.levels), selEl, text,
+    return h('div', { class: 'bar' }, chips, h('div', { class: 'dim' }, t.hint), pickRow(t.pick), selEl, text,
       extras.length ? h('div', { class: 'row' }, extras) : null,
       btn(t.add, function () { addAnnotation(); }, 'primary big'),
       more('More', flat([
@@ -926,13 +912,12 @@
     showSelection();
   }
   function showSelection() {
-    selEl.className = picking ? 'picking' : selText ? 'has' : '';
+    selEl.className = wholeBody ? 'picking' : selText ? 'has' : '';
     selEl.textContent = '';
-    var say = picking ? 'Picking ' + levelName(picking).toLowerCase() + (selText ? ': ' + selText : '. Click them in the model; click again to drop.')
-      : selText ? 'Picked: ' + selText : 'Nothing picked yet. Use the buttons above, or click your model.';
+    var say = selText ? 'Picked: ' + selText
+      : wholeBody ? 'Whole body is on: click any part of a body to pick all of it.' : 'Nothing picked yet. Click your model.';
     selEl.appendChild(h('span', { class: 'st' }, say));
     if (selText) selEl.appendChild(btn('Clear', clearPicks, 'small'));
-    if (picking) selEl.appendChild(btn('Done', stopPick, 'small'));
     Array.prototype.forEach.call(view.querySelectorAll('.card, .q'), function (el) {
       var tokens = (el.dataset.tokens || '').split(' ');
       el.classList.toggle('hit', selTokens.some(function (t) { return tokens.indexOf(t) >= 0; }));
@@ -941,11 +926,11 @@
   // redraw: also repaint the bar, so the pick buttons show what is being picked
   function readSelection(redraw) {
     call('selection').then(function (r) {
-      var items = r.items || [], was = picking;
-      picking = r.picking || null;
+      var items = r.items || [], was = wholeBody;
+      wholeBody = !!r.whole_body;
       selTokens = items.map(function (i) { return i.token; });
       selText = items.length ? summarise(items) : '';
-      if ((redraw || was !== picking) && !typing()) render(); else showSelection();
+      if ((redraw || was !== wholeBody) && !typing()) render(); else showSelection();
     }, function () {});
   }
   function load() {
