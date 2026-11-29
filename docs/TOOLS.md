@@ -96,7 +96,10 @@ Whole body off.
 notes, Don't touch and keep-out zones; off shows the plain model. The
 choice is saved per design (`markups` in the settings). Choosing a kind of
 annotation or starting to type a note switches markups on, so what is
-already marked is in view.
+already marked is in view. Fusion tone-maps shaded custom graphics, which
+washed the colours out (Don't touch red showed close to keep-out pink), so
+fills are given inputs measured in Fusion to show as the panel's colours
+(`fill_rgb` in the add-in); lines and text need no correction.
 
 - When geometry is locked, its *fingerprint* (type, area, bounding box,
   centroid, plane or axis data, corner position, counts) is stored locally.

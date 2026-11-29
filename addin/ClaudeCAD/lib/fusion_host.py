@@ -44,6 +44,19 @@ CORNER_MARK_PX = 6.0  # corners are marked with a ball this many pixels in radiu
 DEFAULT_TIMEOUT_S = 30.0
 SLOW_TIMEOUT_S = {"start_revision": 170.0, "export_step": 110.0, "import_step": 110.0, "interference": 110.0}
 
+# Fusion tone-maps shaded custom graphics (meshes and bodies), which washes their colours out: Don't
+# touch red (220, 38, 38) showed as (255, 126, 126), close to keep-out pink. Lines and text are not
+# affected. These inputs were measured in Fusion to show as the panel's colours.
+SHOWS_AS = {
+    (0, 165, 165): (0, 70, 70), (220, 38, 38): (149, 3, 3), (234, 120, 20): (153, 35, 1),
+    (234, 190, 8): (163, 102, 0), (22, 163, 74): (1, 69, 12), (130, 130, 130): (44, 44, 44),
+    (37, 99, 235): (3, 26, 177), (147, 51, 234): (64, 6, 178), (219, 39, 119): (145, 3, 37),
+    (255, 170, 0): (255, 81, 0),
+}
+# For other colours, one channel at a time: (shown, input), from the same measurements.
+CHANNEL_CURVE = [(0, 0), (22, 1), (38, 3), (51, 6), (74, 12), (99, 26), (130, 44), (147, 60), (165, 70),
+                 (190, 102), (220, 148), (234, 165), (255, 255)]
+
 
 def _try(getter: Callable[[], Any], default: Any = None) -> Any:
     try:
@@ -54,6 +67,30 @@ def _try(getter: Callable[[], Any], default: Any = None) -> Any:
 
 def _short_type(entity: Any) -> str:
     return str(_try(lambda: entity.objectType, "Unknown")).split("::")[-1]
+
+
+def fill_rgb(rgb: List[int]) -> List[int]:
+    """The colour to give a shaded custom graphic (mesh or body) so that it shows as rgb."""
+    key = tuple(int(c) for c in rgb)
+    if key in SHOWS_AS:
+        return list(SHOWS_AS[key])
+
+    def channel(value: int) -> int:
+        value = max(0, min(255, value))
+        for k in range(1, len(CHANNEL_CURVE)):
+            (s0, i0), (s1, i1) = CHANNEL_CURVE[k - 1], CHANNEL_CURVE[k]
+            if value <= s1:
+                return int(round(i0 + (i1 - i0) * (value - s0) / (s1 - s0)))
+        return 255
+
+    return [channel(c) for c in key]
+
+
+def _effects(rgb: List[int], alpha: int) -> Any:
+    """Colour effects that show as rgb: (for meshes and bodies, for lines)."""
+    red, green, blue = fill_rgb(rgb)
+    return (adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(red, green, blue, alpha)),
+            adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(rgb[0], rgb[1], rgb[2], alpha)))
 
 
 def _pt(point: Any) -> List[float]:
@@ -434,7 +471,7 @@ class FusionHost:
         colour = rgb if (isinstance(rgb, list) and len(rgb) == 3) else HIGHLIGHT_RGB
         group = self._design().rootComponent.customGraphicsGroups.add()
         self._focus_group = group
-        effect = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(colour[0], colour[1], colour[2], 235))
+        effects = _effects(colour, 235)
         highlighted, missing = 0, []
         for zone in zones or []:
             if self._draw_zone(group, zone, colour, 110):
@@ -442,7 +479,7 @@ class FusionHost:
         for token in tokens:
             drawn = False
             for entity in self._find(token)[:1]:
-                drawn = self._tint(group, entity, effect)
+                drawn = self._tint(group, entity, effects)
             if drawn:
                 highlighted += 1
             else:
@@ -464,15 +501,17 @@ class FusionHost:
         for base in self._overlay_groups:
             _try(lambda base=base: setattr(base, "isVisible", True))
 
-    def _tint(self, group: Any, entity: Any, effect: Any) -> bool:
+    def _tint(self, group: Any, entity: Any, effects: Any) -> bool:
         """Draw one entity in a colour without it showing through nearer geometry.
 
         Faces and bodies are drawn as their own display mesh pushed out a hair along the
         surface normals, with ordinary depth testing. (Drawing "always on top" avoids
         flicker but makes hidden geometry bleed through whatever is in front.)
+        effects: from _effects, one for shaded graphics and one for lines.
         """
         kind = _short_type(entity)
         graphic = None
+        shaded = kind in ("BRepFace", "BRepBody", "BRepVertex")
         if kind in ("BRepFace", "BRepBody"):
             mesh = _try(lambda: entity.meshManager.displayMeshes.bestMesh)
             if mesh is None or not mesh.nodeCount:
@@ -496,7 +535,7 @@ class FusionHost:
             graphic = _try(lambda: group.addCurve(entity.worldGeometry))
         if graphic is None:
             return False
-        _try(lambda: setattr(graphic, "color", effect))
+        _try(lambda: setattr(graphic, "color", effects[0] if shaded else effects[1]))
         _try(lambda: setattr(graphic, "weight", 4 if kind == "BRepEdge" else 3))
         return True
 
@@ -506,10 +545,8 @@ class FusionHost:
         fill = _try(lambda: group.addBRepBody(body)) if body is not None else None
         if fill is None:
             return False
-        red, green, blue = rgb
-        _try(lambda: setattr(fill, "color", adsk.fusion.CustomGraphicsSolidColorEffect.create(
-            adsk.core.Color.create(red, green, blue, max(30, min(alpha, 200))))))
-        outline = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(red, green, blue, 255))
+        _try(lambda: setattr(fill, "color", _effects(rgb, max(30, min(alpha, 200)))[0]))
+        outline = _effects(rgb, 255)[1]
         for curve in _zone_outline(zone, body):
             line = _try(lambda curve=curve: group.addCurve(curve))
             if line is not None:
@@ -958,17 +995,16 @@ class FusionHost:
         self._overlay_groups.append(group)
         drawn, seen = 0, set()
         for item in items:
-            red, green, blue = item["rgb"]
             alpha = int(255 * float(item.get("opacity", 0.6)))
             for zone in item.get("zones") or []:  # keep-out zones: the reserved space itself
                 if self._draw_zone(group, zone, item["rgb"], alpha):
                     drawn += 1
-            effect = adsk.fusion.CustomGraphicsSolidColorEffect.create(adsk.core.Color.create(red, green, blue, alpha))
+            effects = _effects(item["rgb"], alpha)
             for token in item.get("tokens", []):
                 if token in seen:
                     continue  # one tint per entity: stacked tints muddy the colour
                 for entity in self._find(token)[:1]:
-                    if self._tint(group, entity, effect):
+                    if self._tint(group, entity, effects):
                         seen.add(token)
                         drawn += 1
         _try(lambda: self._app.activeViewport.refresh())

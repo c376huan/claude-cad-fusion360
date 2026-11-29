@@ -102,6 +102,15 @@ def test_addin_only_writes_exports_inside_its_state_folder(addin, tmp_path):
             fusion_host._under_state_dir(bad)
 
 
+def test_fill_colours_are_corrected_for_fusions_tone_mapping(addin):
+    from ClaudeCAD.lib import fusion_host
+
+    assert fusion_host.fill_rgb([220, 38, 38]) == [149, 3, 3]  # measured: shows as the panel's Don't touch red
+    custom = fusion_host.fill_rgb([200, 100, 0])               # not measured: estimated one channel at a time
+    assert custom[0] < 200 and custom[1] < 100 and custom[2] == 0
+    assert fusion_host.fill_rgb([255, 255, 255]) == [255, 255, 255] and fusion_host.fill_rgb([0, 0, 0]) == [0, 0, 0]
+
+
 # ---------------------------------------------------------------- whole-body picking, against a stand-in for Fusion
 
 class _Selections(list):
