@@ -72,7 +72,7 @@ Claude reads each annotation, extracts its meaning, recolours the geometry and a
 | Colour | Icon | Meaning | Behaviour |
 |---|---|---|---|
 | Blue | 🏷 | Label / identity | Part/region name |
-| Green | 🔗 | Interface | Tied to a component + fit class |
+| Green | 🔗 | Part fits here (interface) | A mating part, from the parts library, + fit class |
 | Orange | ✏️ | Change request | Added to the task list |
 | Red | ⛔ | Don't touch (locked geometry) | **Enforced** (section 7) |
 | Pink, see-through volume | 🚫 | Keep-out zone (space kept empty) | **Enforced** (section 7) |

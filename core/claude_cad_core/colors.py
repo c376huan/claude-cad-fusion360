@@ -16,7 +16,7 @@ KINDS: Dict[str, Dict[str, Any]] = {
     "lock": {"rgb": [220, 38, 38], "icon": "⛔", "label": "Don't touch"},
     "change": {"rgb": [234, 120, 20], "icon": "✏️", "label": "Change request"},
     "question": {"rgb": [234, 190, 8], "icon": "❓", "label": "Question"},
-    "interface": {"rgb": [22, 163, 74], "icon": "🔗", "label": "Interface"},
+    "interface": {"rgb": [22, 163, 74], "icon": "🔗", "label": "Part fits here"},  # a mating part goes here
     "fit": {"rgb": [130, 130, 130], "icon": "📏", "label": "Fit / tolerance"},
     "label": {"rgb": [37, 99, 235], "icon": "🏷", "label": "Label / identity"},
     "intent": {"rgb": [147, 51, 234], "icon": "💡", "label": "Intent / rationale"},

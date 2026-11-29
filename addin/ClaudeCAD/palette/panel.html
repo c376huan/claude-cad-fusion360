@@ -102,7 +102,7 @@
   var selEl = document.createElement('div'); selEl.id = 'sel';  // what is picked; shown where you pick (Annotate and Check)
 
   // Plain words for the things Claude and the checks report.
-  var MEANS = { label: 'Feature name', interface: 'Interface (mates with a part)', change: 'Change request', lock: 'Don’t touch (frozen)',
+  var MEANS = { label: 'Feature name', interface: 'Part fits here', change: 'Change request', lock: 'Don’t touch (frozen)',
     intent: 'Design intent', question: 'Open question', fit: 'Fit / tolerance' };
   var FITS = { clearance: 'Clearance fit', slip: 'Slip fit', press: 'Press fit', heat_set: 'Heat-set insert' };
   var FITHELP = { clearance: 'Part drops in freely, with visible play. Use for screws and covers.',
@@ -110,7 +110,7 @@
     press: 'Part must be forced in and stays put. Use for bearings and pins.',
     heat_set: 'Hole for a brass insert melted into the plastic. Use the insert maker\u2019s hole size.' };
   var FROM = { measured: 'Measured by you', manufacturer_cad: 'Manufacturer CAD', datasheet: 'Datasheet', chat: 'Stated in chat' };
-  var CHECKS = { 'fit classes': 'Fit assigned to every interface', locks: 'Don’t touch geometry unchanged', keepouts: 'Keep-out zones empty',
+  var CHECKS = { 'fit classes': 'Fit chosen for every part fit', locks: 'Don’t touch geometry unchanged', keepouts: 'Keep-out zones empty',
     'build volume': 'Within build volume', 'minimum wall': 'Minimum wall thickness', overhangs: 'Overhang angle', interference: 'Interference between bodies',
     printability: 'Printability' };
   var COMMENT = { needs_change: 'Needs change', wrong: 'Wrong', question: 'Question', approved: 'Approved' };
@@ -220,14 +220,20 @@
     { id: 'keepout', name: 'Keep-out zone', add: 'Reserve this space', geometry: true, levels: ['face', 'body'],
       hint: 'Reserves empty space. Claude may not put any material there. Pick a face to keep the space in front of it clear (a plug’s path, finger or tool room; for a hole, its bore and beyond), or a body that fills the space.',
       ph: 'Reason (optional), e.g. USB plug goes in here' },
-    { id: 'interface', name: 'Interface', add: 'Add interface', part: true, fit: true, hint: 'A component mates with this geometry. Choose the component and the fit so Claude sizes it correctly.', ph: 'e.g. servo body seats here' },
-    { id: 'fit', name: 'Fit', add: 'Add fit', fit: true, hint: 'How tightly a mating part should fit this feature.', ph: 'e.g. 8 mm shaft runs in this bore' },
+    { id: 'interface', name: 'Part fits here', add: 'Add part fit', part: true, fit: true,
+      hint: 'A real part goes here: a servo, bearing, screw, board or another of your parts. Say which part and how tightly it fits, and Claude sizes this geometry from the part’s real dimensions instead of guessing.',
+      ph: 'e.g. the servo body sits in this pocket, or an 8 mm shaft runs in this bore' },
     { id: 'label', name: 'Name', add: 'Name selection', hint: 'Names a functional feature (pocket, boss, mounting face) so Claude knows what the region is for.', ph: 'e.g. servo pocket' },
     { id: 'intent', name: 'Intent', add: 'Add intent', hint: 'Why something is the way it is. Context for Claude’s decisions, not a task.', ph: 'e.g. kept thin so the clip can flex' },
     { id: 'question', name: 'Question', add: 'Add question', hint: 'Something Claude must answer before it builds.', ph: 'e.g. is this wall thick enough for an M3 insert?' }
   ];
   var active = 'note', draft = '', descDraft = '', pickPart = '', pickFit = '', clearMm = '10';
   function typeOf(id) { return TYPES.filter(function (t) { return t.id === id; })[0] || TYPES[0]; }
+  // The name of any kind, including readings only Claude makes (such as fit)
+  function kindName(id) {
+    var t = TYPES.filter(function (x) { return x.id === id; })[0];
+    return t ? t.name : (MEANS[id] || 'Note');
+  }
   function colourFor(id) { return id === 'note' ? S.colors.note.rgb : S.colors.kinds[id].rgb; }
   // Don't touch is a solid dot (material); a keep-out zone a dashed outline (empty space).
   function dot(id, hollow) {
@@ -276,9 +282,10 @@
       (on.length === 1 ? ' on “' + on[0] + '”' : on.length > 1 ? ' on ' + on.length + ' bodies' : '');
   }
   function fitSelect(value, onchange) {
-    var sel = h('select', null, [h('option', { value: '' }, 'Fit…')].concat(Object.keys((S.profile && S.profile.fits) || {}).map(function (n) {
-      return h('option', { value: n, selected: n === value ? 'selected' : null }, FITS[n] || n);
-    })));
+    var sel = h('select', { title: 'How tightly the part fits. The offsets come from your Printer profile.' },
+      [h('option', { value: '' }, 'How tight?')].concat(Object.keys((S.profile && S.profile.fits) || {}).map(function (n) {
+        return h('option', { value: n, selected: n === value ? 'selected' : null }, FITS[n] || n);
+      })));
     if (onchange) sel.addEventListener('change', function () { onchange(sel.value); });
     return sel;
   }
@@ -303,7 +310,8 @@
     var extras = [];
     if (t.part) {
       if (partList === null) loadParts('');
-      var ps = h('select', null, [h('option', { value: '' }, 'Component…')].concat((partList || []).map(function (x) {
+      var ps = h('select', { title: 'A part from the Parts tab, with its dimensions. Leave it empty and describe the part above if it is not there.' },
+        [h('option', { value: '' }, 'Which part? (optional)')].concat((partList || []).map(function (x) {
         return h('option', { value: x.id, selected: x.id === pickPart ? 'selected' : null }, x.name); })));
       ps.addEventListener('change', function () { pickPart = ps.value; });
       extras.push(ps);
@@ -440,8 +448,8 @@
     var byClaude = a.parses.filter(function (p) { return p.by === 'claude' && p.status !== 'rejected'; });
     var sub;
     if (byClaude.length) sub = 'Claude read this as: ' + byClaude.map(function (p) {
-      return (p.mode === 'keepout' ? 'keep-out zone' : MEANS[p.type].toLowerCase()) + (p.text && p.text !== a.text ? ' — ' + p.text : ''); }).join('; ');
-    else if (kinds.length) sub = kinds.map(function (k) { return typeOf(k).name; }).join(', ');
+      return (p.mode === 'keepout' ? 'keep-out zone' : (MEANS[p.type] || p.type).toLowerCase()) + (p.text && p.text !== a.text ? ' — ' + p.text : ''); }).join('; ');
+    else if (kinds.length) sub = kinds.map(kindName).join(', ');
     else sub = '';
     // Say where the request stands in words, not just with a coloured light.
     if (done) sub = 'Done' + (sub ? ' · ' + sub : '');
@@ -452,7 +460,7 @@
     var zone = main === 'keepout' ? lockOf(a) : null;
     if (zone) sub += ' · ' + zoneWords(zone) + (occupied(zone) ? ' · ⚠ ' + occupied(zone) : '');
     return row({ id: a.id, cls: done ? 'faded' : '', tokens: a.tokens, zones: zone ? zonesOf(zone) : null, hollow: main === 'keepout',
-      colour: main === 'note' ? null : colourFor(main), kind: main === 'note' ? '' : typeOf(main).name,
+      colour: main === 'note' ? null : colourFor(main), kind: main === 'note' ? '' : kindName(main),
       light: done ? light('', 'Done') : light(a.seen ? 'green' : 'red', a.seen ? 'Claude has read this' : 'Claude has not read this yet'),
       text: a.text, sub: sub,
       more: function () {
@@ -562,7 +570,7 @@
     if (part) return partDetail();
     var q = field('Search, e.g. servo');
     q.addEventListener('change', function () { loadParts(q.value); });
-    var out = flat([heading('Off-the-shelf components', 'Servos, bearings, fasteners and other purchased parts. Claude designs interfaces around these dimensions, so each value carries its source and whether you have verified it.'), q]);
+    var out = flat([heading('Off-the-shelf components', 'Servos, bearings, fasteners and other purchased parts. Claude sizes the pockets, holes and mounts that hold them from these dimensions, so each value carries its source and whether you have verified it.'), q]);
     partList.forEach(function (p) {
       out.push(h('div', { class: 'card click', on: { click: function () { openPart(p.id); } } }, h('div', { class: 'title' }, p.name),
         h('div', { class: 'dim' }, p.envelope_mm ? p.envelope_mm.join(' × ') + ' mm' : 'No envelope dimensions yet')));
@@ -603,8 +611,8 @@
         .then(function () { partList = null; openPart(part.id); }, fail);
     }, 'primary'));
     if (part.keepouts.length) out.push(h('p', { class: 'help' }, 'Keep-out zones: ' + part.keepouts.map(function (k) { return k.name; }).join(', ')));
-    if (part.interfaces.length) out.push(h('p', { class: 'help' }, 'Interfaces: '  + part.interfaces.map(function (k) { return k.name + ' (' + (FITS[k.fit_class] || k.fit_class || 'no fit') + ')'; }).join(', ')));
-    out = out.concat(heading('Insert as reference body', 'Places a translucent envelope of this component in the working copy, with its keep-out zones and interfaces, for Claude to design around.'));
+    if (part.interfaces.length) out.push(h('p', { class: 'help' }, 'Where things fit it: ' + part.interfaces.map(function (k) { return k.name + ' (' + (FITS[k.fit_class] || k.fit_class || 'no fit chosen') + ')'; }).join(', ')));
+    out = out.concat(heading('Insert as reference body', 'Places a translucent envelope of this component in the working copy, with its keep-out zones and the places parts fit it, for Claude to design around.'));
     out.push(btn('Insert into the design', function () { act('accessory_insert', { id: part.id }); }, 'primary big'));
     return out;
   }

@@ -31,8 +31,8 @@ find and fix API-level problems there first. See
    colour. Mark what must not change as **Don't touch**, and space that must
    stay empty as a **keep-out zone**.
 2. **Plan.** Claude reads the brief, colours each note by how it read it
-   (label, interface, change request, lock, intent, question, fit) and tells
-   you its plan. You confirm or correct each reading in the panel.
+   (name, part fits here, change request, lock, intent, question, fit) and
+   tells you its plan. You confirm or correct each reading in the panel.
 3. **Build.** Claude makes a working copy and edits only that. Locked geometry
    is refused before an edit and verified after it.
 4. **Review.** You get a before/after comparison, automatic checks, a

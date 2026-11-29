@@ -745,9 +745,9 @@ class Workspace:
             or (r.get("kind") == "region" and r.get("accessory")))]
         missing = [r for r in needs_fit if not r.get("fit_class")]
         results.append({"check": "fit classes", "status": "fail" if missing else "pass",
-                        "detail": (f"{len(missing)} interface(s) have no fit class: "
+                        "detail": (f"{len(missing)} part fit(s) do not say how tight: "
                                    + ", ".join(str(r.get("name") or r.get("text") or r["id"]) for r in missing[:5]))
-                        if missing else f"{len(needs_fit)} interface(s), each with a fit class",
+                        if missing else f"{len(needs_fit)} part fit(s), each with a fit chosen",
                         "tokens": sorted({t for r in missing for t in r.get("tokens", [])})})
 
         verify = self.verify_locks()
