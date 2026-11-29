@@ -106,6 +106,16 @@ because Fusion would roll back writes made inside a cancelled command.
 - A violation blocks approval until the geometry is restored or the TPM
   accepts the change.
 
+## The request queue
+
+The panel's **request queue** lists the TPM's notes that are not done yet.
+A request is done when it is resolved (`resolve_item`, or Mark done in the
+panel), when every change request or question Claude read from it is
+resolved, or when the TPM approves a revision whose checklist marks it met
+(`request_id`). Done requests move to the request history, one click away.
+Names, Don't touch and keep-out notes stay in force, so they are listed in
+their own sections and are never "done".
+
 ## Accessory values and trust
 
 Every value keeps all its sources. The one in use is chosen by trust, not by

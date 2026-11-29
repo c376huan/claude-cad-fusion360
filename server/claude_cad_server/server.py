@@ -191,7 +191,9 @@ def save_interpretation(annotation_id: str, parses: list[dict]) -> dict:
 
 @tool("record")
 def resolve_item(record_id: str, note: str) -> dict:
-    """Mark a change request or question as dealt with, saying how."""
+    """Mark one of the TPM's requests as done, saying how: a note, or the change request or question you
+    read from it. Done requests leave the request queue in their panel for its history, so mark each one as
+    you finish it."""
     return _ws().resolve(record_id, note, ACTOR)
 
 
@@ -391,7 +393,8 @@ def compare_revision() -> dict:
 @tool("review")
 def submit_for_review(summary: str, checklist: list[dict]) -> dict:
     """Hand the revision to the TPM. checklist: [{requirement, status: met|not_met|unclear, notes, request_id?}],
-    one entry per requirement in the brief. Runs the checks and the comparison."""
+    one entry per requirement in the brief, with request_id the id of the note it came from. When the TPM
+    approves, every request marked met is done and leaves their request queue. Runs the checks and the comparison."""
     return _ws().submit_for_review(summary, checklist, ACTOR)
 
 

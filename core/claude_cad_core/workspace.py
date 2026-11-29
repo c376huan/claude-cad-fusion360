@@ -32,6 +32,7 @@ SEVERITIES = ("wrong", "needs_change", "question", "approved")
 RECENT_CALL_S = 25          # a tool call this recent means Claude is mid-task
 WORKING_FLAG_TIMEOUT_S = 240  # an explicit "working" status is trusted this long without new calls
 CHECKLIST_STATUS = ("met", "not_met", "unclear")
+TASK_TYPES = ("change", "question")  # readings that ask for something to be done; the others stay in force
 BUILD_PROMPT = (
     "Build a first version of a part from my description below. It is saved as a design-wide note, so treat it "
     "as the requirements. If it is, or must fit, hold or mount to, a real existing object, research that object "
@@ -76,6 +77,19 @@ def _summarise(per_body: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                             "detail": f"{len(problems)} of {len(results)} bodies: {shown}",
                             "tokens": sorted({t for r in problems for t in r["tokens"]})[:60]})
     return summary
+
+
+def request_done(annotation: Dict[str, Any], parses: List[Dict[str, Any]]) -> bool:
+    """A request is done when it was resolved, or when every reading of it that asked for work has been.
+
+    Claude often resolves the change request it read from a note rather than the note itself, and
+    the parts of a note that stay in force (a lock, a name, a fit) never need resolving.
+    """
+    if annotation.get("status") == "resolved":
+        return True
+    live = [p for p in parses if p.get("status") != "rejected"]
+    tasks = [p for p in live if p.get("type") in TASK_TYPES] or live
+    return bool(tasks) and all(p.get("status") == "resolved" for p in tasks)
 
 
 class WorkspaceError(Exception):
@@ -270,14 +284,17 @@ class Workspace:
         return saved
 
     def resolve(self, record_id: str, note: str, actor: str) -> Dict[str, Any]:
-        """Mark a change request, question or note as dealt with."""
+        """Mark a change request, question or note as dealt with. It leaves the request queue for its history."""
         record = self._record(record_id)
         if record.get("kind") not in ("parse", "annotation"):
             raise WorkspaceError("bad_request", "Only notes, change requests and questions can be resolved.")
-        record.update({"status": "resolved", "resolution": note, "resolved_by": actor, "resolved": now()})
-        saved = self._put(record)
+        saved = self._resolve(record, note, actor)
         self._changed()
         return saved
+
+    def _resolve(self, record: Dict[str, Any], note: str, actor: str) -> Dict[str, Any]:
+        record.update({"status": "resolved", "resolution": note, "resolved_by": actor, "resolved": now()})
+        return self._put(record)
 
     def delete(self, record_id: str, actor: str) -> Dict[str, Any]:
         _tpm_only(actor, "delete a record")
@@ -850,6 +867,11 @@ class Workspace:
                 blockers.append(f"{len(wrong)} comment(s) marked Wrong are still open")
             if blockers:
                 raise WorkspaceError("blocked", "Can't approve yet: " + "; ".join(blockers) + ".")
+            # Approving accepts what Claude said it met: those requests are done and move to the history.
+            met = {i.get("request_id") for i in review.get("checklist", []) if i.get("status") == "met" and i.get("request_id")}
+            for record in self.records():
+                if record.get("id") in met and record.get("kind") in ("annotation", "parse") and record.get("status") != "resolved":
+                    self._resolve(record, "Met, and approved in review", actor)
         review.update({"state": "approved" if approve else "sent_back", "decided": now()})
         store.set("review", review)
         self._changed()
@@ -1031,7 +1053,8 @@ class Workspace:
                 if parses:
                     top = min(parses, key=lambda p: colors.PRIORITY.index(p["type"]))
                     colour = "keepout" if top.get("mode") == "keepout" else top["type"]
-                    add(record, table["kinds"][colour]["rgb"], "resolved" if record.get("status") == "resolved" else top["status"])
+                    state = "resolved" if request_done(record, parses) else "suggested" if top["status"] == "suggested" else "confirmed"
+                    add(record, table["kinds"][colour]["rgb"], state)
                 else:
                     add(record, table["note"]["rgb"], state)
             elif kind == "region":
@@ -1075,8 +1098,10 @@ class Workspace:
             by_kind.setdefault(record.get("kind", ""), []).append(record)
         parses = by_kind.get("parse", [])
         seen = set(store.get("seen", []))
-        annotations = [dict(self._with_parses(a, [p for p in parses if p.get("annotation_id") == a["id"]]), seen=a["id"] in seen)
-                       for a in by_kind.get("annotation", [])]
+        annotations = []
+        for a in by_kind.get("annotation", []):
+            own = [p for p in parses if p.get("annotation_id") == a["id"]]
+            annotations.append(dict(self._with_parses(a, own), seen=a["id"] in seen, done=request_done(a, own)))
         note_text = {a["id"]: a["text"] for a in annotations}
         open_parses = [dict(p, note=note_text.get(p.get("annotation_id"), "")) for p in parses
                        if p.get("status") in ("suggested", "confirmed")]

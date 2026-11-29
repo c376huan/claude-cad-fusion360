@@ -33,6 +33,8 @@ find and fix API-level problems there first. See
 2. **Plan.** Claude reads the brief, colours each note by how it read it
    (name, part fits here, change request, lock, intent, question, fit) and
    tells you its plan. You confirm or correct each reading in the panel.
+   Notes not yet done wait in the request queue; done ones move to its
+   history.
 3. **Build.** Claude makes a working copy and edits only that. Locked geometry
    is refused before an edit and verified after it.
 4. **Review.** You get a before/after comparison, automatic checks, a

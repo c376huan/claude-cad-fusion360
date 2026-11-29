@@ -250,6 +250,34 @@ def test_zone_boxes():
         ["face", "face", "edge", "corner", "body", "body", "other"]
 
 
+def test_request_queue_knows_when_a_request_is_done(tmp_path):
+    from claude_cad_core.workspace import request_done
+    ws, _ = make(tmp_path)
+    note = ws.add_annotation(["b1/f0+"], "make it 5 mm longer and keep the top", "tpm")
+    change, lock = ws.save_interpretation(note["id"], [{"type": "change", "text": "lengthen 5 mm"},
+                                                       {"type": "lock", "text": "top"}], "claude")["parses"]
+    def done():
+        return next(a["done"] for a in ws.state()["annotations"] if a["id"] == note["id"])
+
+    assert not done()
+    ws.resolve(change["id"], "now 45 mm", "claude")  # Claude resolved what it read, not the note
+    assert done()                                     # the lock stays in force; it never needs resolving
+    assert request_done({"status": "open"}, []) is False                        # not read yet
+    assert request_done({"status": "open"}, [{"type": "interface", "status": "confirmed"}]) is False
+    assert request_done({"status": "open"}, [{"type": "interface", "status": "resolved"}]) is True
+    assert request_done({"status": "resolved"}, []) is True
+
+    # approving a revision completes every request Claude said it met
+    other = ws.annotate(["b1/f1+"], "change", "fillet this edge 1 mm", None, "tpm")
+    unmet = ws.annotate(["b1/f1-"], "change", "add a slot", None, "tpm")
+    ws.start_revision("claude")
+    ws.submit_for_review("filleted", [{"requirement": "fillet 1 mm", "status": "met", "request_id": other["id"]},
+                                      {"requirement": "slot", "status": "not_met", "request_id": unmet["id"]}], "claude")
+    ws.decide_review(True, "tpm")
+    states = {a["id"]: a["done"] for a in ws.state()["annotations"]}
+    assert states[other["id"]] is True and states[unmet["id"]] is False
+
+
 def test_panel_picks_by_kind_and_uses_a_pick_once(tmp_path):
     from claude_cad_core.adapter import AdapterError
     from claude_cad_core.panel import PanelApi

@@ -22,7 +22,10 @@
   #claude.sent { border-color: var(--accent); background: var(--soft); } #claude.sent #spin { color: var(--accent); }
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes dots { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
-  .sec { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); margin: 16px 0 4px; display: flex; justify-content: space-between; }
+  .sec { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); margin: 16px 0 4px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .sec .ct { margin-left: 6px; font-weight: 600; }
+  .sec .link { border: 0; background: none; padding: 0; cursor: pointer; color: var(--accent); font: 500 11.5px/1.2 -apple-system, "Segoe UI", sans-serif; text-transform: none; letter-spacing: 0; white-space: nowrap; }
+  .sec .link:hover { text-decoration: underline; }
   .q { display: flex; gap: 8px; align-items: flex-start; padding: 7px 4px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .q:hover { background: rgba(128,128,128,.08); } .q.hit { box-shadow: inset 3px 0 0 var(--accent); } .q.faded { opacity: .5; }
   .light { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; margin-top: 4px; background: #9a9a9a; }
@@ -293,7 +296,10 @@
     var args = { kind: active, text: draft, accessory: pickPart, fit_class: pickFit };
     if (active === 'keepout') args.clear_mm = Number(clearMm);
     for (var k in (extra || {})) args[k] = extra[k];
-    return call('annotate', args).then(function () { draft = ''; fail(); return load().then(function () { readSelection(true); }); }, fail);
+    return call('annotate', args).then(function () {
+      draft = ''; showHistory = false; fail();  // show the queue, where the new request now waits
+      return load().then(function () { readSelection(true); });
+    }, fail);
   }
   function annotateBar() {
     var t = typeOf(active);
@@ -443,18 +449,41 @@
   function kindsOf(a) {
     return a.parses.filter(function (p) { return p.status !== 'rejected'; }).map(function (p) { return p.type === 'lock' && p.mode === 'keepout' ? 'keepout' : p.type; });
   }
-  function noteRow(a) {
-    var kinds = kindsOf(a), main = kinds[0] || 'note', done = a.status === 'resolved';
+  // Done: resolved, or every part of it that asked for work was (worked out by the add-in).
+  function isDone(a) { return a.done || a.status === 'resolved'; }
+  function doneAt(a) {
+    var t = a.resolved || '';
+    a.parses.forEach(function (p) { if (p.resolved && p.resolved > t) t = p.resolved; });
+    return t || a.created || '';
+  }
+  function howDone(a) {  // what Claude (or you) said when marking it done
+    var how = [a.resolution].concat(a.parses.map(function (p) { return p.resolution; })).filter(Boolean);
+    return how.filter(function (x, i) { return how.indexOf(x) === i; }).join('; ');
+  }
+  function ago(iso) {
+    var then = Date.parse(iso || ''), s = (Date.now() - then) / 1000, d;
+    if (isNaN(then)) return '';
+    if (s < 60) return 'just now';
+    if (s < 3600) return Math.round(s / 60) + ' min ago';
+    if (s < 86400) return Math.round(s / 3600) + ' h ago';
+    if (s < 7 * 86400) { d = Math.round(s / 86400); return d + (d === 1 ? ' day ago' : ' days ago'); }
+    return 'on ' + new Date(then).toLocaleDateString();
+  }
+  // standing: a name, Don't touch or keep-out note. It stays in force, so it is never "done".
+  function noteRow(a, standing) {
+    var kinds = kindsOf(a), main = kinds[0] || 'note', done = !standing && isDone(a);
     var byClaude = a.parses.filter(function (p) { return p.by === 'claude' && p.status !== 'rejected'; });
     var sub;
     if (byClaude.length) sub = 'Claude read this as: ' + byClaude.map(function (p) {
       return (p.mode === 'keepout' ? 'keep-out zone' : (MEANS[p.type] || p.type).toLowerCase()) + (p.text && p.text !== a.text ? ' — ' + p.text : ''); }).join('; ');
     else if (kinds.length) sub = kinds.map(kindName).join(', ');
+    else if (a.rule) sub = 'Rule on parameter ' + a.rule.parameter;
+    else if (a.measure) sub = 'Measurement';
     else sub = '';
     // Say where the request stands in words, not just with a coloured light.
-    if (done) sub = 'Done' + (sub ? ' · ' + sub : '');
-    else if (!a.seen) sub = 'Waiting for Claude to read this' + (sub ? ' · ' + sub : '');
-    else if (!byClaude.length) sub = 'Claude has read this' + (sub ? ' · ' + sub : '');
+    if (done) sub = ['Done ' + ago(doneAt(a)), howDone(a), sub].filter(Boolean).join(' · ');
+    else if (!a.seen) sub = 'Not read by Claude yet' + (sub ? ' · ' + sub : '');
+    else if (!byClaude.length) sub = 'Read by Claude' + (sub ? ' · ' + sub : '');
     var extras = a.parses.filter(function (p) { return p.accessory || p.fit_class; }).map(function (p) { return [p.accessory, FITS[p.fit_class] || p.fit_class].filter(Boolean).join(', '); });
     if (extras.length) sub += ' · ' + extras.join(' · ');
     var zone = main === 'keepout' ? lockOf(a) : null;
@@ -471,14 +500,32 @@
           pick.addEventListener('change', function () { act('correct', { id: p.id, fields: { type: pick.value } }); });
           nodes.push(h('div', { class: 'qs' }, 'Claude got it wrong? It is a: ', pick, btn('Remove this reading', function () { act('reject', { id: p.id }); }, 'small')));
         });
-        nodes.push(h('div', null, done ? null : btn('Mark done', function () { act('resolve', { id: a.id, note: '' }); }, 'small'),
+        nodes.push(h('div', null, done || standing ? null : btn('Mark done', function () { act('resolve', { id: a.id, note: 'Marked done by you' }); }, 'small'),
           btn('Delete', function () { act('delete', { id: a.id }); }, 'small danger')));
         return nodes;
       } });
   }
+  // The request queue: what you asked for that is not done yet. Done requests move to the history, one click away.
+  var showHistory = false;
+  function requests(queue, history) {
+    var list = showHistory ? history : queue;
+    var toggle = showHistory
+      ? h('button', { class: 'link', on: { click: function () { showHistory = false; render(); } } }, '‹ Back to queue')
+      : h('button', { class: 'link', title: 'Requests that are done', on: { click: function () { showHistory = true; render(); } } },
+        'History' + (history.length ? ' (' + history.length + ')' : ''));
+    var out = [h('div', { class: 'sec' }, h('span', null, showHistory ? 'Request history' : 'Request queue', h('span', { class: 'ct' }, String(list.length))), toggle)];
+    if (!list.length) out.push(h('div', { class: 'qs' }, showHistory ? 'Nothing done yet. Requests move here when Claude or you mark them done, or when you approve a revision that meets them.'
+      : 'Nothing waiting. Pick geometry above and add a note, or describe a part.'));
+    list.forEach(function (a) {
+      var r = noteRow(a);
+      if (showHistory) r.classList.remove('faded');  // everything here is done: no need to grey it out
+      out.push(r);
+    });
+    return out;
+  }
   function annotateTab() {
     var out = [], needs = claudeNeeds();
-    if (needs.length) { out.push(h('div', { class: 'sec' }, 'Claude needs your answer', h('span', null, needs.length))); out = out.concat(needs); }
+    if (needs.length) { out.push(h('div', { class: 'sec' }, h('span', null, 'Claude needs your answer', h('span', { class: 'ct' }, String(needs.length))))); out = out.concat(needs); }
     (S.proposals || []).forEach(function (p) {
       if (p.status === 'approved') out.push(row({ light: light('green'), text: 'In progress: ' + p.summary, sub: 'You approved this' }));
     });
@@ -489,21 +536,21 @@
     var mine = S.annotations.filter(function (a) { return a.author !== 'claude'; });
     var only = function (kind) { return function (a) { var k = kindsOf(a); return k.length && k.every(function (x) { return x === kind; }); }; };
     var isLock = only('lock'), isKeep = only('keepout'), isName = only('label');
-    var open = mine.filter(function (a) { return a.status !== 'resolved' && !isLock(a) && !isKeep(a) && !isName(a); });
-    var done = mine.filter(function (a) { return a.status === 'resolved'; });
-
-    out.push(h('div', { class: 'sec' }, 'Your requests', h('span', null, open.length)));
-    if (!open.length) out.push(h('div', { class: 'qs' }, 'Nothing waiting. Pick geometry above and add a note, or describe a part.'));
-    open.forEach(function (a) { out.push(noteRow(a)); });
+    var isContext = function (a) { return !!(a.rule || a.measure) || only('intent')(a); };  // never "done": nothing to do
+    var standing = function (a) { return isLock(a) || isKeep(a) || isName(a) || isContext(a); };  // listed below, in their own sections
+    var queue = mine.filter(function (a) { return !standing(a) && !isDone(a); });
+    var history = mine.filter(function (a) { return !standing(a) && isDone(a); }).sort(function (x, y) {
+      return doneAt(x) < doneAt(y) ? 1 : doneAt(x) > doneAt(y) ? -1 : 0; });  // most recently done first
+    out = out.concat(requests(queue, history));
 
     // Two kinds of protection, listed apart: frozen geometry, and space kept empty.
     [['Don’t touch', 'lock', isLock], ['Keep-out zones', 'keepout', isKeep]].forEach(function (s) {
       var mode = s[1], keep = mode === 'keepout';
-      var notes = mine.filter(function (a) { return a.status !== 'resolved' && s[2](a); });
+      var notes = mine.filter(s[2]);
       var bare = S.locks.filter(function (l) { return !l.parse_id && l.status !== 'suggested' && (l.mode || 'lock') === mode; });
       if (!notes.length && !bare.length) return;
-      out.push(h('div', { class: 'sec' }, s[0], h('span', null, notes.length + bare.length)));
-      notes.forEach(function (a) { out.push(noteRow(a)); });
+      out.push(h('div', { class: 'sec' }, h('span', null, s[0], h('span', { class: 'ct' }, String(notes.length + bare.length)))));
+      notes.forEach(function (a) { out.push(noteRow(a, true)); });
       bare.forEach(function (l) {
         var busy = keep ? occupied(l) : '';
         out.push(row({ id: l.id, tokens: l.tokens, zones: keep ? zonesOf(l) : null, colour: colourFor(mode), hollow: keep,
@@ -513,11 +560,11 @@
           more: function () { return [btn(keep ? 'Remove' : 'Unfreeze', function () { act('remove_lock', { id: l.id }); }, 'small danger')]; } }));
       });
     });
-    var names = mine.filter(function (a) { return a.status !== 'resolved' && isName(a); });
+    var names = mine.filter(isName);
     var regions = S.regions.filter(function (r) { return r.status !== 'suggested'; });
     if (names.length + regions.length) {
-      out.push(h('div', { class: 'sec' }, 'Names', h('span', null, names.length + regions.length)));
-      names.forEach(function (a) { out.push(noteRow(a)); });
+      out.push(h('div', { class: 'sec' }, h('span', null, 'Names', h('span', { class: 'ct' }, String(names.length + regions.length)))));
+      names.forEach(function (a) { out.push(noteRow(a, true)); });
       regions.forEach(function (r) {
         out.push(row({ id: r.id, tokens: r.tokens, colour: colourFor('label'), light: light('green', 'Confirmed'), text: r.name,
           sub: [where(r), r.function].filter(Boolean).join(' · '),
@@ -528,15 +575,19 @@
           } }));
       });
     }
-    var notes = S.annotations.filter(function (a) { return a.author === 'claude' && a.status !== 'resolved'; });
+    var context = mine.filter(isContext);
+    if (context.length) {
+      out.push(h('div', { class: 'sec' }, h('span', null, 'Intent and rules', h('span', { class: 'ct' }, String(context.length)))));
+      context.forEach(function (a) { out.push(noteRow(a, true)); });
+    }
+    var notes = S.annotations.filter(function (a) { return a.author === 'claude' && !isDone(a); });
     if (notes.length) {
-      out.push(h('div', { class: 'sec' }, 'Notes from Claude', h('span', null, notes.length)));
+      out.push(h('div', { class: 'sec' }, h('span', null, 'Notes from Claude', h('span', { class: 'ct' }, String(notes.length)))));
       notes.forEach(function (a) {
         out.push(row({ id: a.id, tokens: a.tokens, colour: colourFor(kindsOf(a)[0] || 'note'), light: light('green'), text: a.text, sub: 'On: ' + where(a),
           more: function () { return [btn('Delete', function () { act('delete', { id: a.id }); }, 'small danger')]; } }));
       });
     }
-    if (done.length) out.push(more('Done (' + done.length + ')', done.map(noteRow)));
     return out;
   }
   function lockCheck() {
