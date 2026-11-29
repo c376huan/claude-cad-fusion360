@@ -52,6 +52,11 @@
   .toggle { border: 1px solid var(--line); border-radius: 8px; background: none; color: CanvasText; padding: 4px 8px; cursor: pointer; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
   .toggle:hover { border-color: var(--accent); }
   .toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .top .tools { display: flex; gap: 6px; align-items: center; }
+  .top .toggle { border-radius: 9px; padding: 1px 8px; font-size: 11px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; font-size: 11.5px; color: var(--dim); margin: 12px 0 0; }
+  .legend .tag { margin: 0; font-size: 11.5px; color: CanvasText; }
+  .legend .link { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
   .ico svg { width: 15px; height: 15px; display: block; }
   .inline { display: flex; align-items: center; gap: 5px; } .inline input { width: 72px; flex: none; }
   .dot.zone { background: transparent; border: 1.5px dashed; border-radius: 2px; }
@@ -85,7 +90,7 @@
 </head>
 <body>
 <header>
-  <div class="top"><b>Claude CAD</b><span id="link" class="pill"></span></div>
+  <div class="top"><b>Claude CAD</b><span class="tools"><button id="markups" class="pill toggle" hidden></button><span id="link" class="pill"></span></span></div>
   <div id="docline"></div>
   <div id="claude" class="idle"><span id="spin">✻</span><span id="claudetext">Loading…</span></div>
   <nav id="tabs"></nav>
@@ -254,9 +259,40 @@
         title: 'While on, clicking any part of a body picks the whole body', on: { click: function () { setWholeBody(!wholeBody); } } }, icon, 'Whole body'));
   }
   function setWholeBody(on) {
+    markupsOn();
     call('whole_body', { on: on }).then(function (r) { wholeBody = !!r.whole_body; fail(); readSelection(true); }, fail);
   }
   function clearPicks() { call('clear_selection').then(function () { readSelection(true); }, fail); }
+
+  // ---------- markups: the model coloured by your notes, Don't touch and keep-out zones, or plain
+  function setMarkups(on, quiet) {
+    return call('update_settings', { changes: { markups: on } }).then(function (settings) {
+      S.settings = settings; fail(); markupsButton();
+      if (!quiet) render();
+    }, fail);
+  }
+  // Starting to annotate shows the markups, so you can see what is already marked.
+  function markupsOn(quiet) { if (S && S.settings && S.settings.markups === false) setMarkups(true, quiet); }
+  function markupsButton() {
+    var b = document.getElementById('markups'), on = !S || S.settings.markups !== false;
+    b.hidden = !S;
+    b.textContent = on ? '◉ Markups on' : '○ Markups off';
+    b.className = 'pill toggle' + (on ? ' on' : '');
+    b.title = on ? 'Your notes, Don’t touch and keep-out zones are coloured on the model. Click for the plain model.'
+      : 'The model is shown plain. Click to colour it by your notes, Don’t touch and keep-out zones.';
+  }
+  // What the colours on the model mean, for the kinds this design has
+  function colourKey() {
+    if (S.settings.markups === false) return h('div', { class: 'legend' }, 'Markups are off, so the model shows no colours.',
+      h('button', { class: 'link', on: { click: function () { setMarkups(true); } } }, 'Show them'));
+    var present = {}, order = ['note', 'change', 'lock', 'keepout', 'label', 'interface', 'question', 'intent', 'fit'];
+    S.annotations.forEach(function (a) { if ((a.tokens || []).length) present[kindsOf(a)[0] || 'note'] = true; });
+    S.locks.forEach(function (l) { present[l.mode === 'keepout' ? 'keepout' : 'lock'] = true; });
+    if (S.regions.some(function (r) { return r.status !== 'suggested'; })) present.label = true;
+    var shown = order.filter(function (k) { return present[k]; });
+    if (!shown.length) return null;
+    return h('div', { class: 'legend' }, 'On the model:', shown.map(function (k) { return h('span', { class: 'tag' }, dot(k), kindName(k)); }));
+  }
   // "2 edges and 1 corner on “Bracket”"
   function summarise(items) {
     if (items.length === 1 && THING[items[0].type] === 'Body') return 'Body' + (items[0].name ? ' “' + items[0].name + '”' : '');
@@ -292,13 +328,14 @@
     var t = typeOf(active);
     var chips = h('div', { class: 'chips' }, TYPES.map(function (x) {
       var b = h('button', { class: 'chip' + (x.id === active ? ' on' : ''), title: x.hint, on: { click: function () {
-        active = x.id; fail(); render();
+        active = x.id; fail(); markupsOn(true); render();
       } } }, dot(x.id), x.name);
       if (x.id === active) b.style.borderColor = rgb(colourFor(x.id));
       return b;
     }));
     var text = h('textarea', { placeholder: t.ph }); text.value = draft; text.style.minHeight = '44px';
     text.addEventListener('input', function () { draft = text.value; });
+    text.addEventListener('focus', function () { markupsOn(true); });
     var extras = [];
     if (t.part) {
       if (partList === null) loadParts('');
@@ -323,8 +360,6 @@
         h('p', { class: 'help' }, 'Constraint on a named parameter, e.g. “must stay ≥ 2 mm”. Type it above, choose the parameter:'), parameterRule(),
         h('p', { class: 'help' }, 'Keep-out zone typed as a box in model coordinates, mm: min X, Y, Z then max X, Y, Z:'), boxForm(),
         btn('Detect features automatically (holes, pockets, bosses…)', function () { act('detect_regions'); }, 'small'),
-        h('div', { class: 'qs' }, 'Colours on the model: ', btn('Show', function () { call('refresh_overlay').then(function () { fail(); }, fail); }, 'small'),
-          btn('Hide', function () { call('hide_overlay').then(function () { fail(); }, fail); }, 'small')),
         btn('Ask Claude to name the features of this part', function () { ask('label'); }, 'small')
       ])));
   }
@@ -475,7 +510,7 @@
     var zone = main === 'keepout' ? lockOf(a) : null;
     if (zone) sub += ' · ' + zoneWords(zone) + (occupied(zone) ? ' · ⚠ ' + occupied(zone) : '');
     return row({ id: a.id, cls: done ? 'faded' : '', tokens: a.tokens, zones: zone ? zonesOf(zone) : null, hollow: main === 'keepout',
-      colour: main === 'note' ? null : colourFor(main), kind: main === 'note' ? '' : kindName(main),
+      colour: colourFor(main), kind: kindName(main),
       light: done ? light('', 'Done') : light(a.seen ? 'green' : 'red', a.seen ? 'Claude has read this' : 'Claude has not read this yet'),
       text: a.text, sub: sub,
       more: function () {
@@ -518,6 +553,7 @@
     out.push(startBox());
     out.push(annotateBar());
     out.push(btn('Send to Claude', function () { ask('check'); }, 'big'));
+    out.push(colourKey());
 
     var mine = S.annotations.filter(function (a) { return a.author !== 'claude'; });
     var only = function (kind) { return function (a) { var k = kindsOf(a); return k.length && k.every(function (x) { return x === kind; }); }; };
@@ -904,6 +940,7 @@
     });
     view.textContent = '';
     strip();
+    markupsButton();
     if (!S) return;
     document.getElementById('docline').textContent = (S.status.document || '') + (S.status.is_working_copy
       ? ' · Claude’s copy' + (S.status.original ? ' of ' + S.status.original : '') : ' · your original (Claude only ever changes a copy)');
@@ -933,12 +970,20 @@
       if ((redraw || was !== wholeBody) && !typing()) render(); else showSelection();
     }, function () {});
   }
+  var drawnFor = null;  // the design whose markups have been drawn since the panel opened
   function load() {
-    return call('state').then(function (s) { S = s; render(); }, function (err) { S = null; render(); fail(err); });
+    return call('state').then(function (s) {
+      S = s; render();
+      var id = S.status && S.status.project_id;
+      if (id && id !== drawnFor) { drawnFor = id; call('refresh_overlay').catch(function () {}); }  // colour a design on opening it
+    }, function (err) { S = null; render(); fail(err); });
   }
   window.fusionJavaScriptHandler = {
     handle: function (action) {
-      try { if (action === 'refresh') load(); else if (action === 'selection') readSelection(); } catch (e) {}
+      try {
+        if (action === 'refresh') { if (typing()) dirty = true; else load(); }  // never redraw under the user's typing
+        else if (action === 'selection') readSelection();
+      } catch (e) {}
       return 'OK';
     }
   };
@@ -959,6 +1004,7 @@
       if (dirty && !typing()) { dirty = false; load(); }
     }, function () {});
   }
+  document.getElementById('markups').addEventListener('click', function () { if (S) setMarkups(S.settings.markups === false); });
   render();
   setTimeout(function () { linkStatus(); load().then(readSelection); poll(); setInterval(poll, 2500); }, 300);
 })();

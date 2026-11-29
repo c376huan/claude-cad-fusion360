@@ -605,6 +605,19 @@ def test_one_call_annotates_any_kind(tmp_path):
     assert theirs["parses"][0]["status"] == "suggested" and len(ws.state()["locks"]) == 2
 
 
+def test_markups_can_be_switched_off_and_stay_off(tmp_path):
+    ws, adapter = make(tmp_path)
+    ws.annotate(["b1/f2+"], "lock", "", None, "tpm")
+    drawn = len(adapter.overlay)
+    assert drawn and ws.settings()["markups"] is True              # coloured by default
+    ws.update_settings({"markups": False}, "tpm")
+    assert adapter.overlay == []                                   # the plain model
+    ws.annotate(["b1/f1+"], "change", "round this", None, "tpm")
+    assert adapter.overlay == []                                   # and it stays plain as notes change
+    ws.update_settings({"markups": True}, "tpm")
+    assert len(adapter.overlay) == drawn + 1
+
+
 def test_overlay_puts_locks_first_and_hover_passes_its_colour(tmp_path):
     from claude_cad_core.panel import PanelApi
     ws, adapter = make(tmp_path)

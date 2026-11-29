@@ -92,6 +92,12 @@ picked face, edge or corner for its whole body, right after Fusion makes
 the selection. A note uses the picks once, then clears them and switches
 Whole body off.
 
+**Markups** (the switch in the panel's header) colours the model by its
+notes, Don't touch and keep-out zones; off shows the plain model. The
+choice is saved per design (`markups` in the settings). Choosing a kind of
+annotation or starting to type a note switches markups on, so what is
+already marked is in view.
+
 - When geometry is locked, its *fingerprint* (type, area, bounding box,
   centroid, plane or axis data, corner position, counts) is stored locally.
 - `begin_edit` refuses if this is not a working copy, or if the plan lists

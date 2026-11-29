@@ -95,9 +95,6 @@ class PanelApi:
             self._used(a)
         return result
 
-    def do_hide_overlay(self, a):
-        return self.ws.adapter.set_overlay([])
-
     def do_measure(self, a):
         tokens = self._tokens(a, 2)
         return self.ws.add_measurement(tokens[0], tokens[1], a.get("text", ""), TPM)

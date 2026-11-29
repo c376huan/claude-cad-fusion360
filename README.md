@@ -29,7 +29,8 @@ find and fix API-level problems there first. See
 1. **Brief.** Pick geometry in Fusion (faces, edges, corners or whole
    bodies) and write notes in plain words. All your notes are one neutral
    colour. Mark what must not change as **Don't touch**, and space that must
-   stay empty as a **keep-out zone**.
+   stay empty as a **keep-out zone**. The **Markups** switch shows everything
+   colour coded on the model, or the plain model.
 2. **Plan.** Claude reads the brief, colours each note by how it read it
    (name, part fits here, change request, lock, intent, question, fit) and
    tells you its plan. You confirm or correct each reading in the panel.

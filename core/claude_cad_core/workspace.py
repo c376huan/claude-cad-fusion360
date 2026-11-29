@@ -27,6 +27,7 @@ DEFAULT_SETTINGS = {
     "print_up": [0, 0, 1],
     "safety_factor": 2.0,
     "colors": {},
+    "markups": True,  # colour the model by its notes, locks and keep-outs; off shows the plain model
 }
 SEVERITIES = ("wrong", "needs_change", "question", "approved")
 RECENT_CALL_S = 25          # a tool call this recent means Claude is mid-task
@@ -1031,7 +1032,12 @@ class Workspace:
     # ------------------------------------------------------------ colours
 
     def refresh_overlay(self) -> List[Dict[str, Any]]:
-        table = colors.palette(self.settings().get("colors"))
+        """Colour the model by its markups, or show it plain when the TPM has switched markups off."""
+        settings = self.settings()
+        if not settings.get("markups", True):
+            self.adapter.set_overlay([])
+            return []
+        table = colors.palette(settings.get("colors"))
         records = self.records()
         parses_by_note: Dict[str, List[Dict[str, Any]]] = {}
         for parse in records:
