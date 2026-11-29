@@ -3,8 +3,9 @@
 - Runs the local bridge that the Claude CAD MCP server connects to.
 - Adds a "Claude CAD" button that opens the panel: notes, regions, locks,
   accessories, hardware profile and review.
-- Follows Fusion's selection: tells the panel what is picked and, in
-  whole-body mode, swaps a picked face, edge or corner for its whole body.
+- Follows Fusion's selection: tells the panel what is picked, flags the names
+  of named things, and in whole-body mode swaps a picked face, edge or corner
+  for its whole body.
 
 The panel acts as the TPM. No AI or network calls are made from here; the
 bridge listens on 127.0.0.1 only.
@@ -66,6 +67,16 @@ def _send_to_panel(event: str, data: dict = None) -> None:
         palette.sendInfoToHTML(event, json.dumps(data or {}))
 
 
+def _notify(event: str, data: dict = None) -> None:
+    """Events for the panel. When the selection changes, the name flags in the model follow it too."""
+    if event == "selection" and _api is not None:
+        try:
+            _api.ws.flag_selection()
+        except Exception:  # noqa: BLE001 - a flag is a nicety; it must never get in the way of selecting
+            pass
+    _send_to_panel(event, data)
+
+
 class _PaletteIncoming(adsk.core.HTMLEventHandler):
     """Messages from the panel. Runs on the main thread."""
 
@@ -87,7 +98,8 @@ class _PaletteIncoming(adsk.core.HTMLEventHandler):
 
 
 class _SelectionChanged(adsk.core.ActiveSelectionEventHandler):
-    """Model -> panel: tell the panel what is selected so it can highlight matching entries."""
+    """Model -> panel: tell the panel what is selected so it can highlight matching entries,
+    and flag the names of what was picked in the model."""
 
     def notify(self, args):
         try:
@@ -101,7 +113,7 @@ class _SelectionChanged(adsk.core.ActiveSelectionEventHandler):
                 token = getattr(selection.entity, "entityToken", None)
                 if token:
                     tokens.append(token)
-            _send_to_panel("selection", {"tokens": tokens})
+            _notify("selection", {"tokens": tokens})
         except Exception:  # noqa: BLE001
             pass
 
@@ -110,7 +122,7 @@ class _WholeBodies(adsk.core.CustomEventHandler):
     def notify(self, args):
         try:
             if _host is not None and not _host.select_whole_bodies():
-                _send_to_panel("selection")  # nothing to swap after all: still tell the panel
+                _notify("selection")  # nothing to swap after all: still tell the panel
         except Exception:  # noqa: BLE001
             pass
 
@@ -149,7 +161,7 @@ def run(context):
         _app = adsk.core.Application.get()
         _ui = _app.userInterface
 
-        _host = FusionHost(_app, notify=_send_to_panel)
+        _host = FusionHost(_app, notify=_notify)
         _api = PanelApi(Workspace(_host))
         _runner = MainThreadRunner(_app, EVENT_ID, _host)
         _bridge = BridgeServer(_runner.dispatch)
@@ -203,7 +215,7 @@ def stop(context):
             except Exception:  # noqa: BLE001
                 pass
         if _host:
-            for cleanup in (lambda: _host.set_overlay([]),):
+            for cleanup in (lambda: _host.set_overlay([]), lambda: _host.show_flags([])):
                 try:
                     cleanup()
                 except Exception:  # noqa: BLE001

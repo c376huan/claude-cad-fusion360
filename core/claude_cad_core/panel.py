@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from .adapter import AdapterError
 from .workspace import Workspace, WorkspaceError
 
 TPM = "tpm"
@@ -66,7 +67,18 @@ class PanelApi:
         return self.ws.decide_proposal(a["id"], bool(a.get("approve")), TPM)
 
     def do_selection(self, a):
-        return self.ws.adapter.get_selection()
+        """What is picked, with the names the TPM gave it, for the panel's selection line."""
+        selection = self.ws.adapter.get_selection()
+        items = selection.get("items", [])
+        try:
+            named = self.ws.names_at([i["token"] for i in items if i.get("token")])
+        except (WorkspaceError, AdapterError):
+            named = {}  # names are a nicety: the selection itself always comes back
+        for item in items:
+            entry = named.get(item.get("token"))
+            if entry:
+                item["names"], item["named_on"] = entry["names"], entry["on"]
+        return selection
 
     def do_highlight(self, a):
         if a.get("zones"):

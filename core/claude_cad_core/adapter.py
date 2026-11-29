@@ -29,6 +29,12 @@ person at the panel only and are not forwarded over the bridge:
 - ``pick_whole_bodies(on)``, ``clear_selection()``: while whole-body picking
   is on, a picked face, edge or corner stands for its whole body (clicking
   otherwise picks faces, edges and corners as usual).
+- ``records_on(tokens)``: for each entity, ``{token, records, body_records}``,
+  the records stored on it and on the body it is part of. Read straight from
+  the entity, so it is cheap enough to run on every click.
+- ``show_flags(flags)``: show each ``{token, text, rgb, point_mm?}`` as a
+  name flag standing off the entity (at ``point_mm`` when given), replacing
+  the flags shown before. An empty list takes them all down.
 """
 
 from __future__ import annotations

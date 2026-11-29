@@ -51,6 +51,7 @@ class MemoryAdapter:
         self.highlighted: List[str] = []
         self.highlight_zones: List[Dict[str, Any]] = []
         self.overlay: List[Dict[str, Any]] = []
+        self.flags: List[Dict[str, Any]] = []
         self.panel_events: List[str] = []
         self._records: Dict[str, Dict[str, Any]] = {}
 
@@ -123,6 +124,17 @@ class MemoryAdapter:
 
     def delete_record(self, record_id: str) -> Dict[str, Any]:
         return {"deleted": self._records.pop(record_id, None) is not None}
+
+    def records_on(self, tokens: List[str]) -> List[Dict[str, Any]]:
+        """The records stored on each entity, and on the body it is part of (panel only)."""
+        entities = self._entities()
+        body_of = {face["token"]: body["token"] for body in self.model for face in body.get("faces", [])}
+
+        def stored_on(token: str) -> List[Dict[str, Any]]:
+            return [copy.deepcopy(s["record"]) for s in self._records.values() if token in s["tokens"]]
+
+        return [{"token": t, "records": stored_on(t), "body_records": stored_on(body_of[t]) if t in body_of else []}
+                for t in tokens if t in entities]
 
     # --- geometry
 
@@ -205,6 +217,10 @@ class MemoryAdapter:
     def set_overlay(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
         self.overlay = items
         return {"drawn": len(items)}
+
+    def show_flags(self, flags: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self.flags = copy.deepcopy(flags)
+        return {"shown": len(self.flags)}
 
     def show_stress_map(self, path: str) -> Dict[str, Any]:
         return {"shown": False, "reason": "This adapter has no display."}

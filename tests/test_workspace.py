@@ -250,6 +250,31 @@ def test_zone_boxes():
         ["face", "face", "edge", "corner", "body", "body", "other"]
 
 
+def test_picking_a_named_thing_shows_its_name(tmp_path):
+    from claude_cad_core.panel import PanelApi
+    ws, adapter = make(tmp_path, [box_body("b1", "Bracket", [0, 0, 0, 40, 20, 10]), box_body("b2", "Lid", [0, 0, 20, 40, 20, 22])])
+    api = PanelApi(ws)
+    ws.annotate(["b1/f2+"], "label", "servo pocket", None, "tpm")
+    ws.save_region(["b2"], {"name": "Lid"}, "tpm")
+    ws.save_region(["b1/f0-"], {"name": "Claude's guess"}, "claude")  # a suggestion, not a name yet
+    ws.annotate(["b1/f0+"], "change", "make this longer", None, "tpm")
+
+    adapter.selection = ["b1/f2+"]
+    assert api.call("selection", {})["items"][0]["names"] == ["servo pocket"]   # the selection line in the panel
+    flags = ws.flag_selection()                                                   # the flag in the model
+    assert [(f["token"], f["text"]) for f in flags] == [("b1/f2+", "servo pocket")]
+    assert adapter.flags[0]["rgb"] == colors.KINDS["label"]["rgb"]
+
+    adapter.selection = ["b2/f1+", "b1/f0-", "b1/f0+"]  # a face of a named body; a suggestion; an ordinary note
+    items = api.call("selection", {})["items"]
+    assert (items[0]["names"], items[0]["named_on"]) == (["Lid"], "body")
+    assert "names" not in items[1] and "names" not in items[2]
+    assert [f["text"] for f in ws.flag_selection()] == ["Lid"]
+
+    adapter.selection = []
+    assert ws.flag_selection() == [] and adapter.flags == []                     # nothing picked: flags come down
+
+
 def test_request_queue_knows_when_a_request_is_done(tmp_path):
     from claude_cad_core.workspace import request_done
     ws, _ = make(tmp_path)

@@ -26,6 +26,7 @@
   .sec .ct { margin-left: 6px; font-weight: 600; }
   .sec .link { border: 0; background: none; padding: 0; cursor: pointer; color: var(--accent); font: 500 11.5px/1.2 -apple-system, "Segoe UI", sans-serif; text-transform: none; letter-spacing: 0; white-space: nowrap; }
   .sec .link:hover { text-decoration: underline; }
+  .flag { display: inline-flex; align-items: center; gap: 4px; color: #fff; font-weight: 600; font-size: 11.5px; padding: 1px 7px 1px 5px; border-radius: 4px; margin-right: 6px; vertical-align: 1px; }
   .q { display: flex; gap: 8px; align-items: flex-start; padding: 7px 4px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .q:hover { background: rgba(128,128,128,.08); } .q.hit { box-shadow: inset 3px 0 0 var(--accent); } .q.faded { opacity: .5; }
   .light { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; margin-top: 4px; background: #9a9a9a; }
@@ -103,7 +104,7 @@
 (function () {
   'use strict';
   var TABS = ['Annotate', 'Parts', 'Printer', 'Check'];
-  var tab = 'Annotate', A = null, dirty = false, S = null, selTokens = [], selText = '', wholeBody = false, part = null, partList = null, coupon = null;
+  var tab = 'Annotate', A = null, dirty = false, S = null, selTokens = [], selText = '', selNames = [], wholeBody = false, part = null, partList = null, coupon = null;
   var view = document.getElementById('view'), errorEl = document.getElementById('error');
   var selEl = document.createElement('div'); selEl.id = 'sel';  // what is picked; shown where you pick (Annotate and Check)
 
@@ -230,7 +231,7 @@
     { id: 'interface', name: 'Part fits here', add: 'Add part fit', part: true, fit: true,
       hint: 'A real part goes here: a servo, bearing, screw, board or another of your parts. Say which part and how tightly it fits, and Claude sizes this geometry from the part’s real dimensions instead of guessing.',
       ph: 'e.g. the servo body sits in this pocket, or an 8 mm shaft runs in this bore' },
-    { id: 'label', name: 'Name', add: 'Name selection', hint: 'Names a functional feature (pocket, boss, mounting face) so Claude knows what the region is for.', ph: 'e.g. servo pocket' },
+    { id: 'label', name: 'Name', add: 'Name selection', hint: 'Names a functional feature (pocket, boss, mounting face) so Claude knows what it is for. Click it in the model later and its name shows on a flag.', ph: 'e.g. servo pocket' },
     { id: 'intent', name: 'Intent', add: 'Add intent', hint: 'Why something is the way it is. Context for Claude’s decisions, not a task.', ph: 'e.g. kept thin so the clip can flex' },
     { id: 'question', name: 'Question', add: 'Add question', hint: 'Something Claude must answer before it builds.', ph: 'e.g. is this wall thick enough for an M3 insert?' }
   ];
@@ -948,12 +949,18 @@
     flat(VIEWS[tab]()).forEach(function (node) { if (node && node.nodeType) view.appendChild(node); });
     showSelection();
   }
+  // The names you gave what is picked, as a tag like the flag shown on the model
+  function nameTag(names) {
+    var tag = h('span', { class: 'flag', title: 'Its name' }, '⚑ ' + names.slice(0, 2).join(', ') + (names.length > 2 ? ' +' + (names.length - 2) : ''));
+    tag.style.background = rgb(colourFor('label'));
+    return tag;
+  }
   function showSelection() {
     selEl.className = wholeBody ? 'picking' : selText ? 'has' : '';
     selEl.textContent = '';
     var say = selText ? 'Picked: ' + selText
       : wholeBody ? 'Whole body is on: click any part of a body to pick all of it.' : 'Nothing picked yet. Click your model.';
-    selEl.appendChild(h('span', { class: 'st' }, say));
+    selEl.appendChild(h('span', { class: 'st' }, S && selNames.length ? nameTag(selNames) : null, say));
     if (selText) selEl.appendChild(btn('Clear', clearPicks, 'small'));
     Array.prototype.forEach.call(view.querySelectorAll('.card, .q'), function (el) {
       var tokens = (el.dataset.tokens || '').split(' ');
@@ -967,6 +974,8 @@
       wholeBody = !!r.whole_body;
       selTokens = items.map(function (i) { return i.token; });
       selText = items.length ? summarise(items) : '';
+      selNames = [];
+      items.forEach(function (i) { (i.names || []).forEach(function (n) { if (selNames.indexOf(n) < 0) selNames.push(n); }); });
       if ((redraw || was !== wholeBody) && !typing()) render(); else showSelection();
     }, function () {});
   }

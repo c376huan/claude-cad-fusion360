@@ -116,7 +116,7 @@ fills are given inputs measured in Fusion to show as the panel's colours
 - A violation blocks approval until the geometry is restored or the TPM
   accepts the change.
 
-## The request queue
+## The request queue and names
 
 The panel's **request queue** lists the TPM's notes that are not done yet.
 A request is done when it is resolved (`resolve_item`, or Mark done in the
@@ -125,6 +125,14 @@ resolved, or when the TPM approves a revision whose checklist marks it met
 (`request_id`). Done requests move to the request history, one click away.
 Names, Don't touch and keep-out notes stay in force, so they are listed in
 their own sections and are never "done".
+
+A **name** is a Name note, a note Claude read as a name, or a confirmed
+region. Clicking named geometry in Fusion flies a flag with the name off the
+clicked point: a pole and a tag, kept the same size on screen and drawn over
+the model. The panel's selection line shows the same name as a tag. A face
+of a named body shows the body's name. The add-in reads names from the
+clicked entity's own attributes (`records_on`), so this is quick and does not
+depend on comparing entity tokens.
 
 ## Accessory values and trust
 

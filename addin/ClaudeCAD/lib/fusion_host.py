@@ -32,6 +32,7 @@ from claude_cad_core.paths import state_dir
 from .bridge import PROTOCOL_VERSION, BridgeError
 
 ADDIN_VERSION = "0.2.0"
+IDLE_COMMAND = "SelectCommand"  # Fusion's active command when no command is open
 GROUP = "ClaudeCAD"
 REC_PREFIX = "rec_"
 PROJECT_ATTR = "project_id"
@@ -41,6 +42,14 @@ MAX_FACES_PER_BODY = 3000
 HIGHLIGHT_RGB = [255, 170, 0]
 TINT_OFFSET_CM = 0.003  # 0.03 mm: enough to sit cleanly on the surface, too little to see
 CORNER_MARK_PX = 6.0  # corners are marked with a ball this many pixels in radius, at any zoom
+# A name flag, in view units (one unit showed as two pixels on a Retina Mac): a pole standing up from
+# the picked point, with the name on a tag at its top.
+FLAG_TEXT = 10.0
+FLAG_PAD = 3.5
+FLAG_DOT = 2.5
+FLAG_LIFT_LINES = 2  # the name sits this many text lines above the point: that is the pole
+FLAG_FONT = "Arial"
+LABEL_RGB = [37, 99, 235]
 DEFAULT_TIMEOUT_S = 30.0
 SLOW_TIMEOUT_S = {"start_revision": 170.0, "export_step": 110.0, "import_step": 110.0, "interference": 110.0}
 
@@ -357,6 +366,7 @@ class FusionHost:
         self._notify = notify
         self._overlay_groups: List[Any] = []
         self._focus_group: Any = None
+        self._flag_group: Any = None
         self.whole_body = False  # while on, a click on any part of a body picks the whole body
 
     # ------------------------------------------------------------ helpers
@@ -616,6 +626,31 @@ class FusionHost:
         for attr in attrs:
             _try(lambda attr=attr: attr.deleteMe())
         return {"deleted": bool(attrs)}
+
+    # For the panel only (see the adapter contract), so not in ADAPTER_METHODS.
+    def records_on(self, tokens: List[str]) -> List[Dict[str, Any]]:
+        """The records stored on each entity, and on the body it is part of.
+
+        Read straight from the entity's own attributes, without comparing tokens (Fusion can give one
+        entity different tokens) or scanning every record, so it is quick enough for every click.
+        """
+        found = []
+        for token in tokens:
+            for entity in self._find(token)[:1]:
+                body = _try(lambda entity=entity: entity.body)
+                found.append({"token": token, "records": self._records_of(entity),
+                              "body_records": self._records_of(body) if body is not None else []})
+        return found
+
+    def _records_of(self, entity: Any) -> List[Dict[str, Any]]:
+        records = []
+        for attr in _try(lambda: list(entity.attributes.itemsByGroup(GROUP)), []) or []:
+            if not str(_try(lambda attr=attr: attr.name, "")).startswith(REC_PREFIX):
+                continue
+            data = _try(lambda attr=attr: json.loads(attr.value))
+            if isinstance(data, dict) and "id" in data:
+                records.append({k: v for k, v in data.items() if k not in ("_doc", "_loose")})
+        return records
 
     # ------------------------------------------------------------ geometry
 
@@ -1009,6 +1044,109 @@ class FusionHost:
                         drawn += 1
         _try(lambda: self._app.activeViewport.refresh())
         return {"drawn": drawn}
+
+    # For the panel only (see the adapter contract), so not in ADAPTER_METHODS.
+    def show_flags(self, flags: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Show each name on a small flag standing off its geometry, replacing the flags shown before.
+
+        Flags are for clicking around the model: none are drawn while one of Fusion's own commands is open.
+        """
+        had = self._flag_group is not None
+        self._clear_flags()
+        shown = 0
+        if flags and _try(lambda: self._ui.activeCommand) in (IDLE_COMMAND, None):
+            group = self._design().rootComponent.customGraphicsGroups.add()
+            self._flag_group = group
+            for flag in flags:
+                text = str(flag.get("text") or "").strip()
+                point = _p(flag["point_mm"]) if flag.get("point_mm") else self._anchor(str(flag.get("token") or ""))
+                rgb = flag.get("rgb") if isinstance(flag.get("rgb"), list) and len(flag["rgb"]) == 3 else LABEL_RGB
+                if text and point is not None and self._draw_flag(group, point, text, rgb):
+                    shown += 1
+        if had or self._flag_group is not None:  # most clicks have nothing to flag: leave the view alone
+            _try(lambda: self._app.activeViewport.refresh())
+        return {"shown": shown}
+
+    def _clear_flags(self) -> None:
+        if self._flag_group is not None:
+            _try(lambda: self._flag_group.deleteMe())
+            self._flag_group = None
+
+    def _anchor(self, token: str) -> Any:
+        """Where a flag stands when there is no picked point: on the entity, facing the viewer for a body."""
+        found = self._find(token)
+        if not found:
+            return None
+        entity, point = found[0], None
+        kind = _short_type(entity)
+        if kind == "BRepFace":
+            point = _try(lambda: entity.pointOnFace)
+        elif kind == "BRepEdge":
+            point = _try(lambda: entity.pointOnEdge)
+        elif kind == "BRepVertex":
+            point = _try(lambda: entity.geometry)
+        elif kind == "BRepBody":
+            eye = _try(lambda: self._app.activeViewport.camera.eye)
+            faces = (_try(lambda: list(entity.faces), []) or [])[:300]
+            points = [p for p in (_try(lambda face=face: face.pointOnFace) for face in faces) if p is not None]
+            if points:
+                point = min(points, key=lambda p: p.distanceTo(eye)) if eye is not None else points[0]
+        box = None if point is not None else _try(lambda: entity.boundingBox)
+        if box is not None:
+            low, high = box.minPoint, box.maxPoint
+            point = adsk.core.Point3D.create((low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2)
+        return point
+
+    def _draw_flag(self, group: Any, anchor: Any, text: str, rgb: List[int]) -> bool:
+        """A pole standing up from the point with the name on a tag at its top, like a flag.
+
+        Drawn in a group of its own placed at the point, laid out in view units around (0, 0, 0),
+        turned to face the viewer and kept the same size at any zoom. (Fusion turns graphics about
+        their own origin; a billboard's anchor point is retired.) A text's own offset would be taken
+        in model space, so the name is lifted by ending it with blank lines instead: text grows
+        upwards from its last line. Every part shows through the model, so nothing hides the flag.
+        """
+        flag = _try(lambda: group.addGroup())
+        if flag is None:
+            return False
+        place = adsk.core.Matrix3D.create()
+        place.translation = adsk.core.Vector3D.create(anchor.x, anchor.y, anchor.z)
+        flag.transform = place
+        flag.billBoarding = adsk.fusion.CustomGraphicsBillBoard.create(None)
+        flag.viewScale = adsk.fusion.CustomGraphicsViewScale.create(1.0, adsk.core.Point3D.create(0, 0, 0))
+
+        here = adsk.core.Matrix3D.create()
+        probe = _try(lambda: flag.addText(text, FLAG_FONT, FLAG_TEXT, here))  # the name's own height
+        name = _try(lambda: flag.addText(" " + text + "\n " * FLAG_LIFT_LINES, FLAG_FONT, FLAG_TEXT, here))
+        if probe is None or name is None:
+            _try(lambda: flag.deleteMe())
+            return False
+        own = float(_try(lambda: probe.height, 0.0) or FLAG_TEXT)
+        _try(lambda: probe.deleteMe())
+        top_ink = float(_try(lambda: name.height, 0.0) or (FLAG_LIFT_LINES * 1.1 + 1) * FLAG_TEXT)
+        width = float(_try(lambda: name.width, 0.0) or 0.6 * FLAG_TEXT * (len(text) + 1))
+        low, high, right = top_ink - own - FLAG_PAD, top_ink + FLAG_PAD, width + FLAG_PAD
+
+        def at(x: float, y: float) -> Any:
+            return adsk.core.Point3D.create(x, y, 0)
+
+        tag = _try(lambda: flag.addMesh(adsk.fusion.CustomGraphicsCoordinates.create(
+            [0, low, 0, right, low, 0, right, high, 0, 0, high, 0]), [0, 1, 2, 0, 2, 3], [], []))
+        pole = _try(lambda: flag.addCurve(adsk.core.Line3D.create(at(0, 0), at(0, high))))
+        dot = _try(lambda: flag.addBRepBody(adsk.fusion.TemporaryBRepManager.get().createSphere(at(0, 0), FLAG_DOT)))
+        fill, line = _effects(rgb, 255)
+        white = adsk.core.Color.create(255, 255, 255, 255)
+        solid = adsk.core.Color.create(rgb[0], rgb[1], rgb[2], 255)
+        for part, effect, through, priority in ((tag, fill, solid, 1), (pole, line, solid, 2), (dot, fill, solid, 2),
+                                                (name, adsk.fusion.CustomGraphicsSolidColorEffect.create(white), white, 3)):
+            if part is None:
+                continue
+            _try(lambda part=part, effect=effect: setattr(part, "color", effect))
+            _try(lambda part=part, through=through: setattr(
+                part, "showThrough", adsk.fusion.CustomGraphicsShowThroughColorEffect.create(through, 1.0)))
+            _try(lambda part=part, priority=priority: setattr(part, "depthPriority", priority))
+        _try(lambda: setattr(pole, "weight", 2))
+        return True
 
     def show_stress_map(self, path: str) -> Dict[str, Any]:
         """Experimental: draw FEA von Mises stress as a coloured surface over the model."""

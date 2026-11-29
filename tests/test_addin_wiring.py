@@ -111,6 +111,34 @@ def test_fill_colours_are_corrected_for_fusions_tone_mapping(addin):
     assert fusion_host.fill_rgb([255, 255, 255]) == [255, 255, 255] and fusion_host.fill_rgb([0, 0, 0]) == [0, 0, 0]
 
 
+def test_names_are_read_from_the_entity_and_flagged(addin):
+    import json
+    from ClaudeCAD.lib import fusion_host
+
+    def holder(records):
+        attrs = [types.SimpleNamespace(name="rec_" + r["id"], value=json.dumps(r)) for r in records]
+        attrs.append(types.SimpleNamespace(name="project_id", value="not a record"))
+        return types.SimpleNamespace(itemsByGroup=lambda group: attrs if group == fusion_host.GROUP else [])
+
+    body = types.SimpleNamespace(objectType="adsk::fusion::BRepBody", attributes=holder([{"id": "2", "kind": "region", "name": "Lid"}]))
+    face = types.SimpleNamespace(objectType="adsk::fusion::BRepFace", body=body, pointOnFace=MagicMock(name="point"),
+                                 attributes=holder([{"id": "1", "kind": "parse", "type": "label", "text": "pocket", "_loose": []}]))
+    app = MagicMock(name="app")
+    app.userInterface.activeCommand = "SelectCommand"
+    host = fusion_host.FusionHost(app)
+    host._find = lambda token: {"f1": [face], "b1": [body]}.get(token, [])
+    assert host.records_on(["f1", "gone"]) == [{"token": "f1", "records": [{"id": "1", "kind": "parse", "type": "label", "text": "pocket"}],
+                                                "body_records": [{"id": "2", "kind": "region", "name": "Lid"}]}]
+    assert host.records_on(["b1"])[0]["body_records"] == []  # a body is not part of another body
+
+    shown = host.show_flags([{"token": "f1", "text": "pocket", "rgb": [1, 2, 3], "point_mm": [1, 2, 3]}, {"token": "f1", "text": "no point"},
+                             {"token": "gone", "text": "nowhere"}, {"token": "f1", "text": ""}])
+    assert shown == {"shown": 2} and host._flag_group is not None
+    assert host.show_flags([]) == {"shown": 0} and host._flag_group is None
+    app.userInterface.activeCommand = "FilletCommand"  # one of Fusion's own commands is open: no flags
+    assert host.show_flags([{"token": "f1", "text": "pocket"}]) == {"shown": 0} and host._flag_group is None
+
+
 # ---------------------------------------------------------------- whole-body picking, against a stand-in for Fusion
 
 class _Selections(list):

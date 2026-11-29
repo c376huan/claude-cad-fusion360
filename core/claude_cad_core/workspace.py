@@ -34,6 +34,8 @@ RECENT_CALL_S = 25          # a tool call this recent means Claude is mid-task
 WORKING_FLAG_TIMEOUT_S = 240  # an explicit "working" status is trusted this long without new calls
 CHECKLIST_STATUS = ("met", "not_met", "unclear")
 TASK_TYPES = ("change", "question")  # readings that ask for something to be done; the others stay in force
+MAX_FLAGS = 12                       # name flags shown at once, so a big selection does not bury the model
+MAX_FLAG_CHARS = 48
 BUILD_PROMPT = (
     "Build a first version of a part from my description below. It is saved as a design-wide note, so treat it "
     "as the requirements. If it is, or must fit, hold or mount to, a real existing object, research that object "
@@ -91,6 +93,24 @@ def request_done(annotation: Dict[str, Any], parses: List[Dict[str, Any]]) -> bo
     live = [p for p in parses if p.get("status") != "rejected"]
     tasks = [p for p in live if p.get("type") in TASK_TYPES] or live
     return bool(tasks) and all(p.get("status") == "resolved" for p in tasks)
+
+
+def _names(records: List[Dict[str, Any]]) -> List[str]:
+    """The confirmed names among the records on one entity: named regions, and notes read as a name."""
+    names: List[str] = []
+    for record in records:
+        if record.get("status") != "confirmed":
+            continue
+        if record.get("kind") == "region":
+            name = record.get("name")
+        elif record.get("kind") == "parse" and record.get("type") == "label":
+            name = record.get("text")
+        else:
+            continue
+        name = str(name or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 class WorkspaceError(Exception):
@@ -1028,6 +1048,51 @@ class Workspace:
         if zones:  # a keep-out: show the space, not the face it was taken from
             return self.adapter.highlight([], None, zones)
         return self.adapter.highlight(record.get("tokens", []))
+
+    # ------------------------------------------------------------ names on the model
+
+    def names_at(self, tokens: List[str]) -> Dict[str, Dict[str, Any]]:
+        """What the TPM has called each of these entities: the confirmed names on it, or else on its body.
+
+        For the name flag in the model and the selection line in the panel. Only the records stored on
+        these entities are read (the adapter's records_on), so it is quick enough to run on every click.
+        """
+        reader = getattr(self.adapter, "records_on", None)
+        if reader is None or not tokens:
+            return {}
+        found: Dict[str, Dict[str, Any]] = {}
+        for entry in reader(tokens):
+            own = _names(entry.get("records", []))
+            body = [] if own else _names(entry.get("body_records", []))
+            if own or body:
+                found[entry["token"]] = {"names": own or body, "on": "body" if body else "self"}
+        return found
+
+    def flag_selection(self) -> List[Dict[str, Any]]:
+        """Fly a flag with its name over each picked thing that has one, and take down the flags of
+        things no longer picked. Called by the add-in whenever the selection changes."""
+        show = getattr(self.adapter, "show_flags", None)
+        if show is None:
+            return []
+        items = self.adapter.get_selection().get("items", [])
+        named = self.names_at([i["token"] for i in items if i.get("token")])
+        flags: List[Dict[str, Any]] = []
+        for item in items:
+            entry = named.get(item.get("token"))
+            if not entry:
+                continue
+            text = " · ".join(entry["names"])
+            text = text if len(text) <= MAX_FLAG_CHARS else text[:MAX_FLAG_CHARS - 1].rstrip() + "…"
+            if any(f["text"] == text for f in flags):
+                continue  # several picked faces of one named feature get one flag
+            flags.append({"token": item["token"], "text": text, "point_mm": item.get("pick_point_mm")})
+        flags = flags[:MAX_FLAGS]
+        if flags:  # only a design already in use has names, so reading its settings writes nothing to it
+            rgb = colors.palette(self.settings().get("colors"))["kinds"]["label"]["rgb"]
+            for flag in flags:
+                flag["rgb"] = rgb
+        show(flags)
+        return flags
 
     # ------------------------------------------------------------ colours
 
