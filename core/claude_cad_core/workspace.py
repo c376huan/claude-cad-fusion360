@@ -36,6 +36,20 @@ CHECKLIST_STATUS = ("met", "not_met", "unclear")
 TASK_TYPES = ("change", "question")  # readings that ask for something to be done; the others stay in force
 MAX_FLAGS = 12                       # name flags shown at once, so a big selection does not bury the model
 MAX_FLAG_CHARS = 48
+MAX_LABELS = 40                      # flags in markups view, one per annotation
+# What a flag in markups view says before the note's text, so it never relies on colour alone.
+FLAG_PREFIX = {"change": "Change", "question": "Question", "interface": "Part fits", "fit": "Fit",
+               "intent": "Intent", "lock": "Don't touch", "keepout": "Keep out", "review": "Review"}
+DEFAULT_TEXTS = ("", "Do not change", "Keep this space empty")
+
+
+def flag_text(kind: str, text: Any) -> str:
+    """The words on a flag: a name as it is, anything else after its kind, cut to fit."""
+    text = " ".join(str(text or "").split())
+    prefix = FLAG_PREFIX.get(kind)
+    if prefix:
+        text = prefix if text in DEFAULT_TEXTS else f"{prefix}: {text}"
+    return text if len(text) <= MAX_FLAG_CHARS else text[:MAX_FLAG_CHARS - 1].rstrip() + "…"
 BUILD_PROMPT = (
     "Build a first version of a part from my description below. It is saved as a design-wide note, so treat it "
     "as the requirements. If it is, or must fit, hold or mount to, a real existing object, research that object "
@@ -1070,7 +1084,8 @@ class Workspace:
 
     def flag_selection(self) -> List[Dict[str, Any]]:
         """Fly a flag with its name over each picked thing that has one, and take down the flags of
-        things no longer picked. Called by the add-in whenever the selection changes."""
+        things no longer picked. Called by the add-in whenever the selection changes. In markups
+        view every name already has its flag, so a click adds none."""
         show = getattr(self.adapter, "show_flags", None)
         if show is None:
             return []
@@ -1081,14 +1096,16 @@ class Workspace:
             entry = named.get(item.get("token"))
             if not entry:
                 continue
-            text = " · ".join(entry["names"])
-            text = text if len(text) <= MAX_FLAG_CHARS else text[:MAX_FLAG_CHARS - 1].rstrip() + "…"
+            text = flag_text("label", " · ".join(entry["names"]))
             if any(f["text"] == text for f in flags):
                 continue  # several picked faces of one named feature get one flag
             flags.append({"token": item["token"], "text": text, "point_mm": item.get("pick_point_mm")})
         flags = flags[:MAX_FLAGS]
         if flags:  # only a design already in use has names, so reading its settings writes nothing to it
-            rgb = colors.palette(self.settings().get("colors"))["kinds"]["label"]["rgb"]
+            settings = self.settings()
+            if settings.get("markups", True):
+                flags = []
+            rgb = colors.palette(settings.get("colors"))["kinds"]["label"]["rgb"]
             for flag in flags:
                 flag["rgb"] = rgb
         show(flags)
@@ -1109,42 +1126,62 @@ class Workspace:
             if parse.get("kind") == "parse" and parse.get("status") != "rejected":
                 parses_by_note.setdefault(parse["annotation_id"], []).append(parse)
         items = []
+        labels = [MAX_LABELS]  # flags left to hand out: a crowded model stays readable
 
-        def add(record, rgb, state):
+        def flagged(item, label):
+            """Markups view flags each annotation with its text, so what is marked can be read on the model."""
+            if label and labels[0] > 0:
+                item["label"] = label
+                labels[0] -= 1
+            return item
+
+        def add(record, rgb, state, label=None):
             if record.get("tokens"):
                 # When several records share geometry the adapter shows one tint: the most important first.
                 rank = {"lock": 0, "review": 1, "annotation": 2, "region": 3}.get(record.get("kind"), 4)
-                items.append({"tokens": record["tokens"], "rgb": rgb, "opacity": table["opacity"].get(state, 0.6),
-                              "record_id": record["id"], "rank": rank})
+                items.append(flagged({"tokens": record["tokens"], "rgb": rgb, "opacity": table["opacity"].get(state, 0.6),
+                                      "record_id": record["id"], "rank": rank}, label))
 
         for record in records:
             kind, state = record.get("kind"), record.get("status", "confirmed")
             if kind == "annotation":
                 parses = parses_by_note.get(record["id"], [])
+                done = request_done(record, parses)
                 if parses:
                     top = min(parses, key=lambda p: colors.PRIORITY.index(p["type"]))
                     colour = "keepout" if top.get("mode") == "keepout" else top["type"]
-                    state = "resolved" if request_done(record, parses) else "suggested" if top["status"] == "suggested" else "confirmed"
-                    add(record, table["kinds"][colour]["rgb"], state)
+                    state = "resolved" if done else "suggested" if top["status"] == "suggested" else "confirmed"
+                    name = next((p.get("text") for p in parses if p["type"] == "label" and p.get("text")), "")
+                    label = flag_text("label", name) if colour == "label" and name else flag_text(colour, record.get("text"))
+                    add(record, table["kinds"][colour]["rgb"], state, None if done else label)
                 else:
-                    add(record, table["note"]["rgb"], state)
+                    add(record, table["note"]["rgb"], state, None if done else flag_text("note", record.get("text")))
             elif kind == "region":
                 if state != "suggested" or record.get("source") != "rule":  # untinted until confirmed: rule guesses are numerous
-                    add(record, table["kinds"]["interface" if record.get("accessory") else "label"]["rgb"], state)
+                    add(record, table["kinds"]["interface" if record.get("accessory") else "label"]["rgb"], state,
+                        flag_text("label", record.get("name")) if state == "confirmed" else None)
             elif kind == "lock" and record.get("mode") == "keepout":
                 # Drawn as the space itself, see-through, so it reads as empty room rather than as a part.
                 zones = list(record.get("zones") or []) + ([locks.box_zone(record["box_mm"])] if record.get("box_mm") else [])
                 rgb = table["kinds"]["keepout"]["rgb"]
+                label = None if record.get("parse_id") else flag_text("keepout", record.get("reason"))  # else its note has it
+                opacity = 0.3 if state != "suggested" else 0.15
                 if zones:
-                    items.append({"zones": zones, "rgb": rgb, "opacity": 0.3 if state != "suggested" else 0.15,
-                                  "record_id": record["id"], "rank": 0})
+                    item = {"zones": zones, "rgb": rgb, "opacity": opacity, "record_id": record["id"], "rank": 0}
+                    if record.get("tokens"):
+                        item["label_token"] = record["tokens"][0]
+                    else:  # a typed box: flag its middle
+                        box = locks.zone_bbox(zones[0])
+                        item["label_point_mm"] = [(box[i] + box[i + 3]) / 2 for i in range(3)]
+                    items.append(flagged(item, label))
                 elif record.get("tokens"):  # the space a body fills
-                    items.append({"tokens": record["tokens"], "rgb": rgb, "opacity": 0.3 if state != "suggested" else 0.15,
-                                  "record_id": record["id"], "rank": 0})
+                    items.append(flagged({"tokens": record["tokens"], "rgb": rgb, "opacity": opacity,
+                                          "record_id": record["id"], "rank": 0}, label))
             elif kind == "lock":
-                add(record, table["kinds"]["lock"]["rgb"], state)
+                add(record, table["kinds"]["lock"]["rgb"], state,
+                    None if record.get("parse_id") else flag_text("lock", record.get("reason")))
             elif kind == "review" and record.get("status") != "closed":
-                add(record, table["review"][record["severity"]]["rgb"], "confirmed")
+                add(record, table["review"][record["severity"]]["rgb"], "confirmed", flag_text("review", record.get("text")))
         items.sort(key=lambda item: item["rank"])
         self.adapter.set_overlay(items)
         return items

@@ -136,6 +136,9 @@ def test_names_are_read_from_the_entity_and_flagged(addin):
     assert shown == {"shown": 2} and host._flag_group is not None
     assert host._flag_group.isSelectable is False  # clicks go through to the model, never to a flag
     assert host.show_flags([]) == {"shown": 0} and host._flag_group is None
+    host.set_overlay([{"tokens": ["f1"], "rgb": [1, 2, 3], "opacity": 0.8, "label": "pocket"},
+                      {"zones": [], "rgb": [4, 5, 6], "opacity": 0.3, "label": "Keep out", "label_point_mm": [1, 2, 3]}])
+    assert host._overlay_groups and host._overlay_groups[0].isSelectable is False  # nor to a tint
     app.userInterface.activeCommand = "FilletCommand"  # one of Fusion's own commands is open: no flags
     assert host.show_flags([{"token": "f1", "text": "pocket"}]) == {"shown": 0} and host._flag_group is None
 

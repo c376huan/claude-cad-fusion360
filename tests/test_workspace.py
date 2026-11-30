@@ -261,7 +261,9 @@ def test_picking_a_named_thing_shows_its_name(tmp_path):
 
     adapter.selection = ["b1/f2+"]
     assert api.call("selection", {})["items"][0]["names"] == ["servo pocket"]   # the selection line in the panel
-    flags = ws.flag_selection()                                                   # the flag in the model
+    assert ws.flag_selection() == []            # markups view already flags every name: a click adds none
+    ws.update_settings({"markups": False}, "tpm")
+    flags = ws.flag_selection()                                                   # the flag in the plain model
     assert [(f["token"], f["text"]) for f in flags] == [("b1/f2+", "servo pocket")]
     assert adapter.flags[0]["rgb"] == colors.KINDS["label"]["rgb"]
 
@@ -628,6 +630,24 @@ def test_one_call_annotates_any_kind(tmp_path):
     # Claude's classified annotations are suggestions; its locks are still enforced
     theirs = ws.annotate(["b1/f1+"], "lock", "", None, "claude")
     assert theirs["parses"][0]["status"] == "suggested" and len(ws.state()["locks"]) == 2
+
+
+def test_markups_view_flags_every_annotation_with_its_text(tmp_path):
+    from claude_cad_core.workspace import MAX_FLAG_CHARS, flag_text
+    ws, adapter = make(tmp_path)
+    ws.annotate(["b1/f2+"], "label", "servo pocket", None, "tpm")
+    ws.annotate(["b1/f2+"], "change", "fillet this 2 mm", None, "tpm")       # a second flag on the same face
+    ws.annotate(["b1/f1+"], "lock", "", None, "tpm")
+    ws.add_lock([], "cable runs here", "keepout", [0, 0, 20, 10, 10, 30], "tpm")
+    done = ws.annotate(["b1/f0-"], "change", "already done", None, "tpm")
+    ws.resolve(done["id"], "done", "claude")
+    labels = sorted(i["label"] for i in adapter.overlay if i.get("label"))
+    assert labels == ["Change: fillet this 2 mm", "Don't touch", "Keep out: cable runs here", "servo pocket"]
+    box = next(i for i in adapter.overlay if i.get("label", "").startswith("Keep out"))
+    assert box["label_point_mm"] == [5.0, 5.0, 25.0]                          # a typed box is flagged at its middle
+    assert len(flag_text("note", "x" * 200)) == MAX_FLAG_CHARS
+    ws.update_settings({"markups": False}, "tpm")
+    assert adapter.overlay == []                                               # the plain model has no flags
 
 
 def test_markups_can_be_switched_off_and_stay_off(tmp_path):

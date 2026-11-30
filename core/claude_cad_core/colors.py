@@ -35,8 +35,9 @@ REVIEW: Dict[str, Dict[str, Any]] = {
     "approved": {"rgb": [22, 163, 74], "icon": "🟢", "label": "Approved"},
 }
 
-# Solid = confirmed by the TPM, lighter = suggested by Claude, faded = resolved.
-OPACITY = {"confirmed": 0.6, "suggested": 0.28, "resolved": 0.1, "open": 0.6}
+# Solid = confirmed by the TPM, lighter = suggested by Claude, faded = resolved. Strong enough to read
+# on a dark part: markups can be switched off for the plain model.
+OPACITY = {"confirmed": 0.8, "suggested": 0.4, "resolved": 0.12, "open": 0.8}
 
 
 def palette(overrides: Dict[str, List[int]] | None = None) -> Dict[str, Any]:

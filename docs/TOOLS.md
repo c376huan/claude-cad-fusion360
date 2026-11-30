@@ -127,14 +127,17 @@ Names, Don't touch and keep-out notes stay in force, so they are listed in
 their own sections and are never "done".
 
 A **name** is a Name note, a note Claude read as a name, or a confirmed
-region. Clicking named geometry in Fusion flies a flag with the name off the
-clicked point: a pole and a tag, kept the same size on screen and drawn over
-the model. The panel's selection line shows the same name as a tag. A face
-of a named body shows the body's name. The add-in reads names from the
-clicked entity's own attributes (`records_on`), so this is quick and does not
-depend on comparing entity tokens. Tints and flags never take a click:
-Fusion's custom graphics are selectable by default, so a click on a tinted
-face would otherwise pick the tint instead of the face.
+region. In markups view every annotation carries a flag in its kind's
+colour: a pole and a tag with the name, or the note's text after its kind
+("Change: …", "Don't touch", "Keep out: …"), kept the same size on screen
+and drawn over the model. With markups off, clicking named geometry flies a
+flag with its name off the clicked point. The panel's selection line shows
+the same name as a tag, and a face of a named body shows the body's name.
+The add-in reads names from the clicked entity's own attributes
+(`records_on`), so this is quick and does not depend on comparing entity
+tokens. Tints and flags never take a click: Fusion's custom graphics are
+selectable by default, so a click on a tinted face would otherwise pick the
+tint instead of the face.
 
 ## Accessory values and trust
 

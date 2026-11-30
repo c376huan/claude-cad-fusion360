@@ -1051,6 +1051,19 @@ class FusionHost:
                     if self._tint(group, entity, effects):
                         seen.add(token)
                         drawn += 1
+        # Markups view: each annotation's flag, stacked where several share one entity.
+        stacked: Dict[str, int] = {}
+        for item in items:
+            if not item.get("label"):
+                continue
+            token = item.get("label_token") or (item.get("tokens") or [None])[0]
+            point = _p(item["label_point_mm"]) if item.get("label_point_mm") else self._anchor(token) if token else None
+            if point is None:
+                continue
+            key = token or str(item.get("label_point_mm"))
+            lift = FLAG_LIFT_LINES + 2 * stacked.get(key, 0)
+            if self._draw_flag(group, point, str(item["label"]), item["rgb"], lift):
+                stacked[key] = stacked.get(key, 0) + 1
         _try(lambda: self._app.activeViewport.refresh())
         return {"drawn": drawn}
 
@@ -1106,7 +1119,7 @@ class FusionHost:
             point = adsk.core.Point3D.create((low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2)
         return point
 
-    def _draw_flag(self, group: Any, anchor: Any, text: str, rgb: List[int]) -> bool:
+    def _draw_flag(self, group: Any, anchor: Any, text: str, rgb: List[int], lift: int = FLAG_LIFT_LINES) -> bool:
         """A pole standing up from the point with the name on a tag at its top, like a flag.
 
         Drawn in a group of its own placed at the point, laid out in view units around (0, 0, 0),
@@ -1114,6 +1127,7 @@ class FusionHost:
         their own origin; a billboard's anchor point is retired.) A text's own offset would be taken
         in model space, so the name is lifted by ending it with blank lines instead: text grows
         upwards from its last line. Every part shows through the model, so nothing hides the flag.
+        lift: how many text lines up the tag sits; a higher one stacks above another flag.
         """
         flag = _inert(_try(lambda: group.addGroup()))
         if flag is None:
@@ -1126,13 +1140,13 @@ class FusionHost:
 
         here = adsk.core.Matrix3D.create()
         probe = _try(lambda: flag.addText(text, FLAG_FONT, FLAG_TEXT, here))  # the name's own height
-        name = _try(lambda: flag.addText(" " + text + "\n " * FLAG_LIFT_LINES, FLAG_FONT, FLAG_TEXT, here))
+        name = _try(lambda: flag.addText(" " + text + "\n " * max(1, lift), FLAG_FONT, FLAG_TEXT, here))
         if probe is None or name is None:
             _try(lambda: flag.deleteMe())
             return False
         own = float(_try(lambda: probe.height, 0.0) or FLAG_TEXT)
         _try(lambda: probe.deleteMe())
-        top_ink = float(_try(lambda: name.height, 0.0) or (FLAG_LIFT_LINES * 1.1 + 1) * FLAG_TEXT)
+        top_ink = float(_try(lambda: name.height, 0.0) or (lift * 1.1 + 1) * FLAG_TEXT)
         width = float(_try(lambda: name.width, 0.0) or 0.6 * FLAG_TEXT * (len(text) + 1))
         low, high, right = top_ink - own - FLAG_PAD, top_ink + FLAG_PAD, width + FLAG_PAD
 
