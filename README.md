@@ -18,10 +18,9 @@ internals are described in [docs/TOOLS.md](docs/TOOLS.md).
 
 ## Status: prototype
 
-All ten milestones of the design have a first implementation. The logic
-(rules, checks, analysis, server tools, panel) is covered by automated tests.
-**The Fusion-specific code has not yet been run inside Fusion**, so expect to
-find and fix API-level problems there first. See
+All ten milestones of the design have a first implementation, the logic is
+covered by automated tests, and the add-in is in use in Fusion on macOS.
+Windows should work but has not been tried yet. See
 [Known limits](#known-limits).
 
 ## How it works
@@ -44,33 +43,111 @@ find and fix API-level problems there first. See
 
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/), Autodesk Fusion and Claude Code.
+Everything runs on your own computer, with your own Claude plan and your own
+copy of Fusion. Nothing in this repo is tied to anyone else's account or
+machine.
+
+You need:
+
+- **Autodesk Fusion** (the desktop app).
+- **Claude Code**, signed in with your Claude plan: the terminal app or the
+  VS Code extension.
+- **[uv](https://docs.astral.sh/uv/)**, which installs the right Python for
+  you, and **Git**.
+
+### 1. Get the code
 
 ```sh
-git clone <this repo>
-cd <this repo>
-uv sync --extra fea        # add --extra build123d for the build123d adapter
+git clone https://github.com/c376huan/claude-cad-fusion360.git
+cd claude-cad-fusion360
+uv sync --extra fea
 ```
 
-**Add-in:** in Fusion, open **Utilities > Add-Ins**, click **+**, choose this
-repo's `addin/ClaudeCAD` folder, then **Run**. A **Claude CAD** button appears
-in the Add-Ins panel of the Design workspace and opens the panel. Keep the
-add-in inside the repo folder: it loads the shared code from `core/`.
+The same commands work in PowerShell on Windows.
 
-**Fusion's own MCP (for modelling):** enable it in Fusion under
-**Preferences > General > API** and add it to Claude Code as Autodesk
-describes.
+### 2. Add the add-in to Fusion
 
-**Claude CAD MCP server:** open this folder in Claude Code. The included
-`.mcp.json` registers the server; Claude Code asks you to approve it once. To
-use it from another folder:
+1. In Fusion, open **Utilities > Add-Ins** (Shift+S) and the **Add-Ins** tab.
+2. Click **+**, then choose the `addin/ClaudeCAD` folder inside your copy.
+3. Select **Claude CAD** and click **Run**. Tick **Run on Startup** to load it
+   every time Fusion starts.
+4. A **Claude CAD** button appears under **Utilities > Add-Ins**. Click it to
+   open the panel.
+
+Leave the add-in inside your copy of the repo: it loads its shared code from
+`core/`. If you move the folder, remove the add-in from the list and add it
+again from the new place.
+
+### 3. Turn on Fusion's own MCP
+
+Claude does the modelling through Autodesk's official Fusion MCP server.
+
+1. In Fusion, open **Preferences > General > API** and turn on the
+   **Fusion MCP Server**. It listens on your computer only, at
+   `http://127.0.0.1:27182/mcp`, and needs no sign-in.
+2. In a terminal inside your copy of the repo, connect Claude Code to it:
+
+   ```sh
+   claude mcp add --transport http fusion http://127.0.0.1:27182/mcp
+   ```
+
+   This is saved in your own Claude Code settings, not in the repo. If you
+   changed the port in Fusion, use your port.
+
+Autodesk's guide:
+[Connecting to the Fusion MCP Server](https://help.autodesk.com/cloudhelp/ENU/ADSKMCP-FusionDesktopMcp/files/ADSKMCP_FusionDesktopMcp_connecting_to_the_fusion_mcp_server_html.html).
+
+### 4. Open the repo in Claude Code
+
+Start Claude Code in your copy of the repo (`claude` in a terminal there, or
+open the folder in VS Code). It finds the included `.mcp.json` and asks once
+to approve the **claude-cad** server: say yes.
+
+To use Claude CAD from another folder instead, register the server once:
 
 ```sh
-claude mcp add claude-cad -- uv run --directory /path/to/this/repo --extra fea claude-cad-server
+claude mcp add claude-cad -- uv run --directory /path/to/claude-cad-fusion360 --extra fea claude-cad-server
 ```
 
-Then, with the add-in running, write a note in the panel and tell Claude:
-"read the Claude CAD brief and tell me your plan".
+### 5. Check it works
+
+1. In Fusion, open a design and the Claude CAD panel. The top of the panel
+   should say **Connected to Claude**.
+2. In Claude Code, run `/mcp`. Both **claude-cad** and **fusion** should show
+   as connected.
+3. Ask Claude: "check that Claude CAD is running". It should name the design
+   you have open.
+
+Then pick something in your model, write a note in the panel, press **Send
+to Claude**, and tell Claude: "check my Claude CAD requests".
+
+### Troubleshooting
+
+- **The panel says "Not connected to Claude", or Claude says the add-in is
+  not running.** Run the add-in again: Shift+S, select Claude CAD, **Run**.
+- **`fusion` will not connect ("connection refused").** Fusion must be open,
+  with the Fusion MCP Server turned on and a design open. If it drops, run
+  `/mcp` in Claude Code and reconnect.
+- **`claude-cad` fails to start.** Run `uv sync --extra fea` in your copy of
+  the repo, then restart Claude Code.
+- **Changes do not show after an update, or the button is missing.** Shift+S,
+  select Claude CAD, **Stop**, then **Run**.
+- **No colours on the model.** Turn **Markups** on at the top of the panel.
+- **A different printer.** Pick it in the **Printer** tab. To add one, copy a
+  profile in `library/profiles/` and change its values.
+
+### Updating and removing
+
+To update: `git pull` and `uv sync --extra fea` in your copy, then stop and
+run the add-in again and restart Claude Code.
+
+To remove: delete Claude CAD from Fusion's Add-Ins list, run
+`claude mcp remove fusion` if you no longer want Fusion's MCP in Claude Code,
+and delete your copy of the repo. Claude CAD's local data (settings,
+calibration, your part measurements) is in `~/Library/Application
+Support/ClaudeCAD` on macOS and `%APPDATA%\ClaudeCAD` on Windows. Your notes
+are stored inside each Fusion design, so they stay with the design and go
+with it if you share the file.
 
 ## What is in the box
 
@@ -111,9 +188,8 @@ theory.
 
 ## Known limits
 
-- **Not yet run in Fusion.** Attribute storage, working copies (Save As),
-  coloured overlays, interference and the stress map all use Fusion API calls
-  that are written from the documentation and untested.
+- **Tested on macOS only.** Windows should work with the same steps but has
+  not been tried; please open an issue if something breaks.
 - **Locks depend on Claude following the workflow.** Modelling goes through
   Autodesk's MCP, which this project cannot intercept. A plan that touches a
   lock is refused, and any change to locked geometry is detected afterwards
