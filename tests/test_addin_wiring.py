@@ -134,6 +134,7 @@ def test_names_are_read_from_the_entity_and_flagged(addin):
     shown = host.show_flags([{"token": "f1", "text": "pocket", "rgb": [1, 2, 3], "point_mm": [1, 2, 3]}, {"token": "f1", "text": "no point"},
                              {"token": "gone", "text": "nowhere"}, {"token": "f1", "text": ""}])
     assert shown == {"shown": 2} and host._flag_group is not None
+    assert host._flag_group.isSelectable is False  # clicks go through to the model, never to a flag
     assert host.show_flags([]) == {"shown": 0} and host._flag_group is None
     app.userInterface.activeCommand = "FilletCommand"  # one of Fusion's own commands is open: no flags
     assert host.show_flags([{"token": "f1", "text": "pocket"}]) == {"shown": 0} and host._flag_group is None

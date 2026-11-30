@@ -95,6 +95,14 @@ def fill_rgb(rgb: List[int]) -> List[int]:
     return [channel(c) for c in key]
 
 
+def _inert(graphic: Any) -> Any:
+    """Clicks go through to the model. Custom graphics are selectable by default, so a click on a
+    tinted face would pick the tint (which has no notes or name) instead of the face."""
+    if graphic is not None:
+        _try(lambda: setattr(graphic, "isSelectable", False))
+    return graphic
+
+
 def _effects(rgb: List[int], alpha: int) -> Any:
     """Colour effects that show as rgb: (for meshes and bodies, for lines)."""
     red, green, blue = fill_rgb(rgb)
@@ -479,7 +487,7 @@ class FusionHost:
         if not tokens and not zones:
             return {"highlighted": 0, "missing": []}
         colour = rgb if (isinstance(rgb, list) and len(rgb) == 3) else HIGHLIGHT_RGB
-        group = self._design().rootComponent.customGraphicsGroups.add()
+        group = _inert(self._design().rootComponent.customGraphicsGroups.add())
         self._focus_group = group
         effects = _effects(colour, 235)
         highlighted, missing = 0, []
@@ -545,6 +553,7 @@ class FusionHost:
             graphic = _try(lambda: group.addCurve(entity.worldGeometry))
         if graphic is None:
             return False
+        _inert(graphic)
         _try(lambda: setattr(graphic, "color", effects[0] if shaded else effects[1]))
         _try(lambda: setattr(graphic, "weight", 4 if kind == "BRepEdge" else 3))
         return True
@@ -552,13 +561,13 @@ class FusionHost:
     def _draw_zone(self, group: Any, zone: Dict[str, Any], rgb: List[int], alpha: int) -> bool:
         """A keep-out zone as a see-through volume with solid outlines, so it reads as reserved space."""
         body = _zone_body(zone)
-        fill = _try(lambda: group.addBRepBody(body)) if body is not None else None
+        fill = _inert(_try(lambda: group.addBRepBody(body)) if body is not None else None)
         if fill is None:
             return False
         _try(lambda: setattr(fill, "color", _effects(rgb, max(30, min(alpha, 200)))[0]))
         outline = _effects(rgb, 255)[1]
         for curve in _zone_outline(zone, body):
-            line = _try(lambda curve=curve: group.addCurve(curve))
+            line = _inert(_try(lambda curve=curve: group.addCurve(curve)))
             if line is not None:
                 _try(lambda line=line: setattr(line, "color", outline))
                 _try(lambda line=line: setattr(line, "weight", 2))
@@ -1026,7 +1035,7 @@ class FusionHost:
         if not items:
             _try(lambda: self._app.activeViewport.refresh())
             return {"drawn": 0}
-        group = self._design().rootComponent.customGraphicsGroups.add()
+        group = _inert(self._design().rootComponent.customGraphicsGroups.add())
         self._overlay_groups.append(group)
         drawn, seen = 0, set()
         for item in items:
@@ -1055,7 +1064,7 @@ class FusionHost:
         self._clear_flags()
         shown = 0
         if flags and _try(lambda: self._ui.activeCommand) in (IDLE_COMMAND, None):
-            group = self._design().rootComponent.customGraphicsGroups.add()
+            group = _inert(self._design().rootComponent.customGraphicsGroups.add())
             self._flag_group = group
             for flag in flags:
                 text = str(flag.get("text") or "").strip()
@@ -1106,7 +1115,7 @@ class FusionHost:
         in model space, so the name is lifted by ending it with blank lines instead: text grows
         upwards from its last line. Every part shows through the model, so nothing hides the flag.
         """
-        flag = _try(lambda: group.addGroup())
+        flag = _inert(_try(lambda: group.addGroup()))
         if flag is None:
             return False
         place = adsk.core.Matrix3D.create()
@@ -1141,6 +1150,7 @@ class FusionHost:
                                                 (name, adsk.fusion.CustomGraphicsSolidColorEffect.create(white), white, 3)):
             if part is None:
                 continue
+            _inert(part)
             _try(lambda part=part, effect=effect: setattr(part, "color", effect))
             _try(lambda part=part, through=through: setattr(
                 part, "showThrough", adsk.fusion.CustomGraphicsShowThroughColorEffect.create(through, 1.0)))
